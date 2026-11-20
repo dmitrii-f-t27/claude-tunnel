@@ -1,0 +1,208 @@
+; specs/pac_rules.t27 -- Claude Tunnel: which hosts the PAC file sends to the tunnel
+; The client serves a proxy auto-config file. A Claude host gets only "PROXY <local forwarder>", with no DIRECT
+; fallback, so it fails closed when the tunnel is down. Every other host is DIRECT.
+; This spec holds the Claude domain list (each domain also covers its subdomains) and the host rule: drop one
+; trailing dot, lower A-Z, then equal to a domain or ending in "." + domain. The rule is ASCII only, as the PAC
+; JavaScript is; a host is at most PAC_HOST_MAX bytes.
+; Go writes the PAC JavaScript from the domain list (internal/pac).
+; Generated C: internal/rules/pac_rules.h (scripts/gen-rules.sh). ASCII only.
+
+module ClaudeTunnelPACRules;
+
+; --- Claude domains, in this order: claude.ai, claude.com, anthropic.com ---------------------------------------------
+pub const PAC_DOMAIN_COUNT : u32 = 3;
+; The domains as lowercase ASCII bytes, one after another, with the offset and the length of each.
+pub const PAC_DOMAIN_TEXT : [32]u8 = [99, 108, 97, 117, 100, 101, 46, 97, 105, 99, 108, 97, 117, 100, 101, 46, 99, 111, 109, 97, 110, 116, 104, 114, 111, 112, 105, 99, 46, 99, 111, 109];
+pub const PAC_DOMAIN_OFFSETS : [3]u32 = [0, 9, 19];
+pub const PAC_DOMAIN_LENGTHS : [3]u32 = [9, 10, 13];
+
+; The longest host the rule reads, in bytes; a longer one is never a Claude host.
+pub const PAC_HOST_MAX : u32 = 256;
+
+; The number of Claude domains.
+pub fn pac_domain_count() -> u32 {
+    return PAC_DOMAIN_COUNT;
+}
+
+; The length of domain d in bytes; 0 when d is not a domain.
+pub fn pac_domain_len(d: u32) -> u32 {
+    if (d >= PAC_DOMAIN_COUNT) { return 0; }
+    return PAC_DOMAIN_LENGTHS[d];
+}
+
+; Byte i of domain d; 0 outside the domain.
+pub fn pac_domain_byte(d: u32, i: u32) -> u8 {
+    if (d >= PAC_DOMAIN_COUNT) { return 0; }
+    if (i >= PAC_DOMAIN_LENGTHS[d]) { return 0; }
+    return PAC_DOMAIN_TEXT[PAC_DOMAIN_OFFSETS[d] + i];
+}
+
+; A-Z to a-z; every other byte unchanged.
+fn pac_lower(c: u8) -> u8 {
+    if (c >= 65 and c <= 90) { return c + 32; }
+    return c;
+}
+
+; Whether the n bytes of host end with domain d, ignoring A-Z case. n is at most PAC_HOST_MAX.
+fn pac_ends_with(host: [256]u8, n: u32, d: u32) -> bool {
+    var dl: u32 = pac_domain_len(d);
+    if (dl == 0 or dl > n) { return false; }
+    var start: u32 = n - dl;
+    var i: u32 = 0;
+    while (i < dl) {
+        if (pac_lower(host[start + i]) != pac_domain_byte(d, i)) { return false; }
+        i = i + 1;
+    }
+    return true;
+}
+
+; Whether the first len bytes of host are a Claude host.
+pub fn pac_host_matches(host: [256]u8, len: u32) -> bool {
+    if (len > PAC_HOST_MAX) { return false; }
+    var n: u32 = len;
+    if (n > 0) {
+        if (host[n - 1] == 46) { n = n - 1; }
+    }
+    var d: u32 = 0;
+    while (d < PAC_DOMAIN_COUNT) {
+        var dl: u32 = pac_domain_len(d);
+        if (pac_ends_with(host, n, d)) {
+            if (n == dl) { return true; }
+            if (host[n - dl - 1] == 46) { return true; }
+        }
+        d = d + 1;
+    }
+    return false;
+}
+
+test pac_domain_table {
+    assert pac_domain_count() == 3;
+    assert pac_domain_len(0) == 9;
+    assert pac_domain_len(1) == 10;
+    assert pac_domain_len(2) == 13;
+    assert pac_domain_len(3) == 0;
+    // claude.ai
+    assert pac_domain_byte(0, 0) == 99;
+    assert pac_domain_byte(0, 6) == 46;
+    assert pac_domain_byte(0, 8) == 105;
+    assert pac_domain_byte(0, 9) == 0;
+    // claude.com
+    assert pac_domain_byte(1, 0) == 99;
+    assert pac_domain_byte(1, 9) == 109;
+    // anthropic.com
+    assert pac_domain_byte(2, 0) == 97;
+    assert pac_domain_byte(2, 12) == 109;
+    assert pac_domain_byte(2, 13) == 0;
+    assert pac_domain_byte(3, 0) == 0;
+    assert pac_lower(65) == 97;
+    assert pac_lower(90) == 122;
+    assert pac_lower(64) == 64;
+    assert pac_lower(91) == 91;
+    assert pac_lower(97) == 97;
+    assert pac_lower(196) == 196;
+}
+
+test pac_host_rule {
+    var h: [256]u8 = [0; 256];
+    // "" and "."
+    assert pac_host_matches(h, 0) == false;
+    h[0] = 46;
+    assert pac_host_matches(h, 1) == false;
+    // claude.ai
+    h[0] = 99;
+    h[1] = 108;
+    h[2] = 97;
+    h[3] = 117;
+    h[4] = 100;
+    h[5] = 101;
+    h[6] = 46;
+    h[7] = 97;
+    h[8] = 105;
+    assert pac_host_matches(h, 9) == true;
+    // claude.ai. (one trailing dot)
+    h[9] = 46;
+    assert pac_host_matches(h, 10) == true;
+    // claude.ai.. (two trailing dots)
+    h[10] = 46;
+    assert pac_host_matches(h, 11) == false;
+    // claude.aix
+    h[9] = 120;
+    assert pac_host_matches(h, 10) == false;
+    // claude.a (too short for claude.ai)
+    assert pac_host_matches(h, 8) == false;
+    // CLAUDE.AI
+    h[0] = 67;
+    h[1] = 76;
+    h[2] = 65;
+    h[3] = 85;
+    h[4] = 68;
+    h[5] = 69;
+    h[7] = 65;
+    h[8] = 73;
+    assert pac_host_matches(h, 9) == true;
+    // A length over PAC_HOST_MAX is never a Claude host.
+    assert pac_host_matches(h, 257) == false;
+    assert pac_host_matches(h, 300) == false;
+}
+
+test pac_subdomains {
+    var h: [256]u8 = [0; 256];
+    // x.claude.com
+    h[0] = 120;
+    h[1] = 46;
+    h[2] = 99;
+    h[3] = 108;
+    h[4] = 97;
+    h[5] = 117;
+    h[6] = 100;
+    h[7] = 101;
+    h[8] = 46;
+    h[9] = 99;
+    h[10] = 111;
+    h[11] = 109;
+    assert pac_host_matches(h, 12) == true;
+    // xxclaude.com: no dot before the domain
+    h[1] = 120;
+    assert pac_host_matches(h, 12) == false;
+    // .claude.com (11 bytes): a leading dot and an empty label still end in "." + domain
+    var lead: [256]u8 = [0; 256];
+    lead[0] = 46;
+    lead[1] = 99;
+    lead[2] = 108;
+    lead[3] = 97;
+    lead[4] = 117;
+    lead[5] = 100;
+    lead[6] = 101;
+    lead[7] = 46;
+    lead[8] = 99;
+    lead[9] = 111;
+    lead[10] = 109;
+    assert pac_host_matches(lead, 11) == true;
+    // A Claude host at the end of a full 256-byte host.
+    var i: u32 = 0;
+    while (i < 256) {
+        h[i] = 97;
+        i = i + 1;
+    }
+    // ...a.anthropic.com with the domain in the last 13 bytes and a dot before it
+    h[242] = 46;
+    h[243] = 97;
+    h[244] = 110;
+    h[245] = 116;
+    h[246] = 104;
+    h[247] = 114;
+    h[248] = 111;
+    h[249] = 112;
+    h[250] = 105;
+    h[251] = 99;
+    h[252] = 46;
+    h[253] = 99;
+    h[254] = 111;
+    h[255] = 109;
+    assert pac_host_matches(h, 256) == true;
+    // anthropic.com.evil: not at the end
+    assert pac_host_matches(h, 255) == false;
+    // notanthropic.com
+    h[242] = 97;
+    assert pac_host_matches(h, 256) == false;
+}

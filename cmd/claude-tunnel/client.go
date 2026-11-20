@@ -1,0 +1,600 @@
+package main
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"log"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/forward"
+	"claude-tunnel/internal/hostguard"
+	"claude-tunnel/internal/lock"
+	"claude-tunnel/internal/pac"
+	"claude-tunnel/internal/report"
+	"claude-tunnel/internal/rules"
+	"claude-tunnel/internal/seed"
+	"claude-tunnel/internal/status"
+	"claude-tunnel/internal/sysconf"
+	"claude-tunnel/internal/tsn"
+	"claude-tunnel/internal/ui"
+)
+
+// Client exit codes (specs/client_rules.t27).
+const (
+	exitOK            = rules.ExitOK
+	exitFail          = rules.ExitFail
+	exitForbiddenHost = rules.ExitForbiddenHost
+	exitTranslocated  = rules.ExitTranslocated
+)
+
+var (
+	errForbiddenHost = errors.New(msgForbiddenHost)
+	errTranslocated  = errors.New(msgTranslocated)
+)
+
+// isTranslocated reports whether exe runs from App Translocation: a
+// read-only random path that disappears, used for quarantined apps.
+func isTranslocated(exe string) bool {
+	return strings.Contains(exe, "/AppTranslocation/")
+}
+
+// clientMayStart is the host-guard decision. Without a forbidden-hosts
+// list (bare binary, dev run) the client may start. With a list it may
+// start only when the host ID was read and is not listed. The rule is
+// specs/client_rules.t27; the list is read only when it exists and the
+// ID was read.
+func clientMayStart(listExists bool, id string, idErr error, list []byte) bool {
+	listed := false
+	if listExists && idErr == nil {
+		listed = hostguard.Forbidden(list, id)
+	}
+	return rules.ClientMayStart(listExists, idErr != nil, listed)
+}
+
+// hostAllowed reads Resources/forbidden-hosts and decides. hostID runs
+// only when the list exists.
+func hostAllowed(resources string, hostID func() (string, error)) bool {
+	list, err := os.ReadFile(filepath.Join(resources, "forbidden-hosts"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return clientMayStart(false, "", nil, nil)
+	}
+	if err != nil {
+		return clientMayStart(true, "", err, nil)
+	}
+	id, idErr := hostID()
+	return clientMayStart(true, id, idErr, list)
+}
+
+// clientStart holds the client start steps in their fixed order: host
+// guard, translocation, log, lock, (one-shot task), ports, seed, tsnet.
+// Nothing is written or started before the first two pass.
+type clientStart struct {
+	mayStart     func() bool
+	translocated bool
+	ready        func() error // the gate passed: open the log, build the runner
+	lock         func() error // one instance per state dir
+	oneShot      func() int   // optional (-uninstall): run and stop
+	listen       func() error // both local ports
+	seed         func()
+	open         func() error // tsnet
+}
+
+// run executes the steps. done=false means the client keeps running.
+func (s clientStart) run() (done bool, code int, err error) {
+	switch gate := rules.ClientGate(s.mayStart(), s.translocated); gate {
+	case exitOK:
+	case exitTranslocated:
+		return true, gate, errTranslocated
+	default: // exitForbiddenHost
+		return true, gate, errForbiddenHost
+	}
+	if err := s.ready(); err != nil {
+		return true, exitFail, err
+	}
+	if err := s.lock(); err != nil {
+		return true, exitFail, err
+	}
+	if s.oneShot != nil {
+		return true, s.oneShot(), nil
+	}
+	if err := s.listen(); err != nil {
+		return true, exitFail, err
+	}
+	s.seed()
+	if err := s.open(); err != nil {
+		return true, exitFail, err
+	}
+	return false, exitOK, nil
+}
+
+// tunnel holds the current tsnet node, so "Переподключить" can replace it.
+type tunnel struct {
+	dir  string
+	logf func(string, ...any)
+
+	mu   sync.Mutex
+	node *tsn.Node
+}
+
+func (t *tunnel) open() error {
+	n := tsn.Open(config.ClientHostname, t.dir, t.logf)
+	if err := n.Start(); err != nil {
+		return err
+	}
+	t.node = n
+	return nil
+}
+
+func (t *tunnel) start() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.open()
+}
+
+func (t *tunnel) reconnect() error {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.node != nil {
+		t.node.Close()
+		t.node = nil
+	}
+	return t.open()
+}
+
+func (t *tunnel) current() *tsn.Node {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.node
+}
+
+func (t *tunnel) close() {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.node != nil {
+		t.node.Close()
+		t.node = nil
+	}
+}
+
+var errNoTunnel = errors.New("tunnel not running")
+
+func (t *tunnel) dial(ctx context.Context, addr string) (net.Conn, error) {
+	n := t.current()
+	if n == nil {
+		return nil, errNoTunnel
+	}
+	return n.Dial(ctx, "tcp", addr)
+}
+
+func (t *tunnel) status(ctx context.Context) (state, authURL, selfIP string, err error) {
+	n := t.current()
+	if n == nil {
+		return "", "", "", errNoTunnel
+	}
+	state, authURL, ips, err := n.Status(ctx)
+	return state, authURL, joinIPs(ips), err
+}
+
+func (t *tunnel) peers(ctx context.Context) ([]tsn.PeerInfo, error) {
+	n := t.current()
+	if n == nil {
+		return nil, errNoTunnel
+	}
+	return n.Peers(ctx)
+}
+
+type client struct {
+	logger     *log.Logger
+	tun        *tunnel
+	http       *http.Client
+	settings   string
+	runner     sysconf.Runner // nil when system changes are disabled
+	paths      sysconf.Paths
+	allowed    bool
+	seeded     bool
+	serverAddr string
+	stateDir   string
+	logPath    string
+	reportPath string
+	exe        string
+
+	checking sync.Mutex
+	applying sync.Mutex
+
+	mu                sync.Mutex
+	protectionMissing bool
+
+	h ui.Handle
+}
+
+func (c *client) setProtectionMissing(v bool) {
+	c.mu.Lock()
+	c.protectionMissing = v
+	c.mu.Unlock()
+}
+
+func (c *client) isProtectionMissing() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.protectionMissing
+}
+
+func exists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
+}
+
+// collect runs every check once.
+func (c *client) collect(ctx context.Context) checkResult {
+	r := checkResult{
+		Seeded:            c.seeded,
+		ProtectionMissing: c.isProtectionMissing(),
+		DaemonPlist:       exists(config.DaemonPlistFile),
+		Installed:         exists(filepath.Join(c.stateDir, "installed.json")),
+	}
+	state, authURL, selfIP, err := c.tun.status(ctx)
+	if err != nil {
+		r.StateErr = err.Error()
+	}
+	r.State, r.AuthURL, r.SelfIP = state, authURL, selfIP
+	if peers, err := c.tun.peers(ctx); err == nil {
+		r.Server = findServer(peers, c.serverAddr)
+	}
+
+	if state == "Running" {
+		if err := status.Tunnel(ctx, c.http, status.TunnelURL); err != nil {
+			r.TunnelErr = err.Error()
+		} else {
+			r.TunnelOK = true
+		}
+	} else {
+		r.TunnelErr = "tailscale: " + word(state != "", state, r.StateErr)
+	}
+	if r.TunnelOK {
+		if ip, country, err := status.ExitIP(ctx, c.http, status.ExitIPURL); err != nil {
+			r.ExitErr = err.Error()
+		} else {
+			r.ExitIP, r.Country = ip, country
+		}
+	} else {
+		r.ExitErr = "нет туннеля"
+	}
+	r.CodeOK = status.ClaudeCodeConfigured(c.settings, config.ClientProxyURL)
+	if c.runner != nil {
+		if states, err := status.PACStates(c.runner, config.PACURL); err == nil {
+			r.SitesChecked, r.PAC = true, states
+		} else {
+			c.logger.Printf("check: PAC: %v", err)
+		}
+	}
+	var d net.Dialer
+	r.V4Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddr)
+	r.V6Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddrV6)
+	return r
+}
+
+func (c *client) show(r checkResult) {
+	v := viewOf(r)
+	c.h.SetTitle(v.Title)
+	for i, l := range v.Lines {
+		c.h.SetLine(i, l)
+	}
+	c.h.SetLogin(v.Login)
+	c.h.SetActionVisible(actInstall, v.ShowInstall)
+	if !r.TunnelOK {
+		c.logger.Printf("check: tunnel: %s", r.TunnelErr)
+	}
+}
+
+func (c *client) runCheck() checkResult {
+	ctx, cancel := context.WithTimeout(context.Background(), 45*time.Second)
+	defer cancel()
+	r := c.collect(ctx)
+	c.show(r)
+	return r
+}
+
+// check runs the checks and updates the menu; overlapping calls are
+// skipped.
+func (c *client) check() {
+	if !c.checking.TryLock() {
+		return
+	}
+	defer c.checking.Unlock()
+	c.runCheck()
+}
+
+// checkWait waits for a running check, then runs a fresh one.
+func (c *client) checkWait() checkResult {
+	c.checking.Lock()
+	defer c.checking.Unlock()
+	return c.runCheck()
+}
+
+// watch runs check at start, on every tunnel state change and every
+// minute (rules.WatchEvery ticks of 5 s), until done.
+func (c *client) watch(done <-chan struct{}) {
+	c.check()
+	t := time.NewTicker(5 * time.Second)
+	defer t.Stop()
+	last := ""
+	for n := 1; ; n++ {
+		select {
+		case <-done:
+			return
+		case <-t.C:
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		state, _, _, err := c.tun.status(ctx)
+		cancel()
+		if err != nil {
+			state = "error"
+		}
+		if rules.ClientWatchChecks(state != last, uint32(n)) {
+			last = state
+			c.check()
+		}
+	}
+}
+
+// applySystem runs sysconf.Apply once at a time. A failure (for example a
+// cancelled admin prompt) shows "Защита не установлена".
+func (c *client) applySystem() {
+	if !c.allowed || !c.applying.TryLock() {
+		return
+	}
+	defer c.applying.Unlock()
+	c.logger.Printf("client: applying system changes")
+	if err := sysconf.Apply(c.runner, c.paths); err != nil {
+		c.logger.Printf("client: apply: %v", err)
+		c.setProtectionMissing(true)
+	} else {
+		c.logger.Printf("client: system changes applied")
+		c.setProtectionMissing(false)
+	}
+	c.checkWait()
+}
+
+func pbcopy(text string) error {
+	cmd := exec.Command("/usr/bin/pbcopy")
+	cmd.Stdin = strings.NewReader(text)
+	return cmd.Run()
+}
+
+func macOSVersion() string {
+	v, err := syscall.Sysctl("kern.osproductversion")
+	if err != nil {
+		return ""
+	}
+	return v
+}
+
+// copyReport runs a check, writes the report and copies it.
+func (c *client) copyReport() {
+	r := c.checkWait()
+	meta := reportMeta{
+		Time:         time.Now(),
+		Version:      version,
+		BuildDate:    buildDate,
+		GOARCH:       runtime.GOARCH,
+		MacOS:        macOSVersion(),
+		Translocated: isTranslocated(c.exe),
+	}
+	text := report.Build(reportInput(r, meta, report.Tail(c.logPath, 30)))
+	if err := report.Save(c.reportPath, text, pbcopy); err != nil {
+		c.logger.Printf("client: report: %v", err)
+		c.h.SetLine(lineAlert, reportFailed)
+		return
+	}
+	c.logger.Printf("client: report copied (%s)", c.reportPath)
+	c.h.SetLine(lineAlert, reportCopied)
+}
+
+func runClient(o options, exe string) int {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return refuse(o, nil, "Ошибка: "+err.Error(), exitFail)
+	}
+	stateDir := o.stateDir
+	if stateDir == "" {
+		stateDir = config.ClientStateDir(home)
+	}
+	res := resourcesDir(exe)
+	seedFile := filepath.Join(res, "seed", seed.StateName)
+
+	var (
+		logger *log.Logger
+		lk     *lock.Lock
+		fl, pl net.Listener
+		runner sysconf.Runner
+		paths  sysconf.Paths
+	)
+	allowed := systemAllowed(o.noSystem, os.Getenv, config.ServerStateDir(home), exe)
+	tun := &tunnel{dir: stateDir}
+
+	start := clientStart{
+		mayStart: func() bool {
+			return hostAllowed(res, func() (string, error) { return hostguard.ID(hostguard.RunIoreg) })
+		},
+		translocated: isTranslocated(exe),
+		ready: func() error {
+			logger = newLogger("client", o.headless)
+			tun.logf = logger.Printf
+			if !allowed {
+				return nil
+			}
+			var err error
+			if runner, err = sysconf.NewRealRunner(); err == nil {
+				paths, err = sysconf.RealPaths(stateDir)
+			}
+			return err
+		},
+		lock: func() error {
+			l, err := lock.Acquire(stateDir)
+			if err != nil {
+				return fmt.Errorf("Claude Tunnel уже запущен: %w", err)
+			}
+			lk = l
+			return nil
+		},
+		listen: func() error {
+			// A busy port means another program; never pick another port.
+			l1, err := net.Listen("tcp", config.ClientProxyAddr)
+			if err != nil {
+				return fmt.Errorf("порт %s занят: %w", config.ClientProxyAddr, err)
+			}
+			l2, err := net.Listen("tcp", config.ClientPACAddr)
+			if err != nil {
+				l1.Close()
+				return fmt.Errorf("порт %s занят: %w", config.ClientPACAddr, err)
+			}
+			fl, pl = l1, l2
+			return nil
+		},
+		seed: func() {
+			if err := seed.EnsureState(stateDir, seedFile); err != nil {
+				logger.Printf("client: seed: %v", err)
+			}
+		},
+		open: func() error {
+			if err := tun.start(); err != nil {
+				return fmt.Errorf("не удалось запустить туннель: %w", err)
+			}
+			return nil
+		},
+	}
+	if o.uninstall {
+		start.oneShot = func() int {
+			if !allowed {
+				logger.Printf("client: system changes disabled; -uninstall did nothing")
+				return exitOK
+			}
+			if err := sysconf.Undo(runner, paths); err != nil {
+				logger.Printf("client: uninstall: %v", err)
+				return exitFail
+			}
+			logger.Printf("client: settings restored")
+			return exitOK
+		}
+	}
+
+	done, code, err := start.run()
+	defer lk.Release()
+	if done {
+		if err != nil {
+			if fl != nil {
+				fl.Close()
+			}
+			if pl != nil {
+				pl.Close()
+			}
+			return refuse(o, logger, err.Error(), code)
+		}
+		return code
+	}
+	if !allowed {
+		logger.Printf("client: system changes disabled (-no-system, %s, server machine or translocated)", config.NoSystemEnv)
+	}
+	serverAddr := pickServerAddr(o, res)
+	logger.Printf("client: version %s (%s), state dir %s, server %s, proxy %s, PAC %s, seeded %v",
+		version, buildDate, stateDir, serverAddr, config.ClientProxyAddr, config.PACURL, exists(seedFile))
+
+	go func() {
+		err := (&forward.Forwarder{
+			Dial: func(ctx context.Context) (net.Conn, error) { return tun.dial(ctx, serverAddr) },
+			Logf: logger.Printf,
+		}).Serve(fl)
+		logger.Printf("client: forwarder stopped: %v", err)
+	}()
+	pacSrv := &http.Server{
+		Handler:           pac.Handler(config.ClientProxyAddr, config.ClaudeDomains()),
+		ReadHeaderTimeout: 10 * time.Second,
+	}
+	go func() {
+		err := pacSrv.Serve(pl)
+		logger.Printf("client: PAC server stopped: %v", err)
+	}()
+
+	c := &client{
+		logger:     logger,
+		tun:        tun,
+		http:       status.NewClient(config.ClientProxyAddr),
+		settings:   config.ClaudeSettingsPath(home),
+		runner:     runner,
+		paths:      paths,
+		allowed:    allowed,
+		seeded:     exists(seedFile),
+		serverAddr: serverAddr,
+		stateDir:   stateDir,
+		logPath:    filepath.Join(config.LogDir(home), "client.log"),
+		reportPath: filepath.Join(config.LogDir(home), "report.txt"),
+		exe:        exe,
+	}
+
+	stop := make(chan struct{})
+	var quitOnce sync.Once
+	quit := func() {
+		quitOnce.Do(func() {
+			close(stop)
+			if !o.headless {
+				ui.Quit()
+			}
+		})
+	}
+	cleanup := func() {
+		fl.Close()
+		pacSrv.Close()
+		tun.close()
+	}
+	undo := func() {
+		undoOK := true
+		if !allowed {
+			logger.Printf("client: system changes disabled; nothing to undo")
+		} else if err := sysconf.Undo(runner, paths); err != nil {
+			logger.Printf("client: undo: %v", err)
+			c.h.SetLine(lineAlert, "Не удалось вернуть настройки: "+err.Error())
+			undoOK = false
+		} else {
+			logger.Printf("client: settings restored")
+		}
+		if rules.ClientDisableQuits(allowed, undoOK) {
+			quit()
+		}
+	}
+	reconnect := func() {
+		c.h.SetLine(lineTunnel, "Туннель: переподключение…")
+		if err := tun.reconnect(); err != nil {
+			logger.Printf("client: reconnect: %v", err)
+		}
+		c.check()
+	}
+	spec := clientSpec(reconnect, c.check, c.copyReport, c.applySystem, undo, quit)
+	begin := func(h ui.Handle) {
+		c.h = h
+		go c.watch(stop)
+		if rules.ClientAutoApply(allowed, sysconf.IsInstalled(paths)) {
+			go c.applySystem()
+		}
+		go onSignal(quit)
+	}
+	if o.headless {
+		begin(ui.Headless(spec, logger.Printf))
+		<-stop
+		cleanup()
+		return exitOK
+	}
+	ui.Run(spec, begin, cleanup)
+	return exitOK
+}

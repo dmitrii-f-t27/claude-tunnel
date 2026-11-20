@@ -1,0 +1,139 @@
+; specs/server_rules.t27 -- Claude Tunnel: the decisions of the server program
+; The server runs on the home Mac under launchd. Its menu has "Vyklyuchit" (stop serving: the proxy refuses and
+; closes every connection, the tailnet node, its state and the menu icon stay), "Vklyuchit" (serve again) and
+; "Vykhod" (unload its own launchd job, then exit, so launchd does not start it again until the next login).
+; This spec decides: the mode after a menu action; whether the proxy accepts in a mode; which of the two toggle items
+; is shown; whether an action ends the program; the menu title and status codes for a mode and a tailnet state;
+; whether the login link is offered; and when the server writes its launchd job and unloads it on "Vykhod".
+; Go reads the tailnet state, runs launchctl, and maps the codes to the Russian texts (cmd/claude-tunnel).
+; Generated C: internal/rules/server_rules.h (scripts/gen-rules.sh). ASCII only.
+
+module ClaudeTunnelServerRules;
+
+; --- Modes. The server starts on; the off mode is not saved -------------------------------------------------------
+pub const SV_MODE_ON : u32 = 0;
+pub const SV_MODE_OFF : u32 = 1;
+
+; --- Menu actions -----------------------------------------------------------------------------------------------------
+pub const SV_ACT_DISABLE : u32 = 0;
+pub const SV_ACT_ENABLE : u32 = 1;
+pub const SV_ACT_QUIT : u32 = 2;
+
+; --- Tailnet backend states, and the status shown while the server is off -------------------------------------------
+pub const SV_TS_OTHER : u32 = 0;
+pub const SV_TS_RUNNING : u32 = 1;
+pub const SV_TS_NEEDS_LOGIN : u32 = 2;
+pub const SV_TS_NEEDS_MACHINE_AUTH : u32 = 3;
+pub const SV_TS_STARTING : u32 = 4;
+pub const SV_TS_STOPPED : u32 = 5;
+pub const SV_ST_OFF : u32 = 100;
+
+; --- Menu title: not working, working, off ------------------------------------------------------------------------
+pub const SV_TITLE_NO : u32 = 0;
+pub const SV_TITLE_OK : u32 = 1;
+pub const SV_TITLE_OFF : u32 = 2;
+
+; The mode after an action. Quit and an unknown action keep the mode.
+pub fn sv_next_mode(mode: u32, action: u32) -> u32 {
+    if (action == SV_ACT_DISABLE) { return SV_MODE_OFF; }
+    if (action == SV_ACT_ENABLE) { return SV_MODE_ON; }
+    return mode;
+}
+
+; The proxy serves only in the on mode; any other mode refuses.
+pub fn sv_accepts(mode: u32) -> bool {
+    return mode == SV_MODE_ON;
+}
+
+; "Vyklyuchit" is shown while on; "Vklyuchit" while not on.
+pub fn sv_show_disable(mode: u32) -> bool {
+    return mode == SV_MODE_ON;
+}
+
+pub fn sv_show_enable(mode: u32) -> bool {
+    return mode != SV_MODE_ON;
+}
+
+; Only "Vykhod" ends the program.
+pub fn sv_exits(action: u32) -> bool {
+    return action == SV_ACT_QUIT;
+}
+
+; The title: off while not on; else working only when the tailnet runs.
+pub fn sv_title(mode: u32, ts: u32) -> u32 {
+    if (mode != SV_MODE_ON) { return SV_TITLE_OFF; }
+    if (ts == SV_TS_RUNNING) { return SV_TITLE_OK; }
+    return SV_TITLE_NO;
+}
+
+; The status line: SV_ST_OFF while not on, else the tailnet state.
+pub fn sv_status(mode: u32, ts: u32) -> u32 {
+    if (mode != SV_MODE_ON) { return SV_ST_OFF; }
+    return ts;
+}
+
+; The login link is offered while on and the tailnet needs a login.
+pub fn sv_show_login(mode: u32, ts: u32) -> bool {
+    return mode == SV_MODE_ON and ts == SV_TS_NEEDS_LOGIN;
+}
+
+; The server writes its launchd job only when it runs from an .app bundle and without -no-system.
+pub fn sv_writes_agent(in_bundle: bool, no_system: bool) -> bool {
+    return in_bundle and no_system == false;
+}
+
+; "Vykhod" unloads the launchd job under the same condition as writing it.
+pub fn sv_quit_unloads_agent(in_bundle: bool, no_system: bool) -> bool {
+    return sv_writes_agent(in_bundle, no_system);
+}
+
+test sv_mode_machine {
+    assert sv_next_mode(SV_MODE_ON, SV_ACT_DISABLE) == SV_MODE_OFF;
+    assert sv_next_mode(SV_MODE_OFF, SV_ACT_DISABLE) == SV_MODE_OFF;
+    assert sv_next_mode(SV_MODE_OFF, SV_ACT_ENABLE) == SV_MODE_ON;
+    assert sv_next_mode(SV_MODE_ON, SV_ACT_ENABLE) == SV_MODE_ON;
+    assert sv_next_mode(SV_MODE_ON, SV_ACT_QUIT) == SV_MODE_ON;
+    assert sv_next_mode(SV_MODE_OFF, SV_ACT_QUIT) == SV_MODE_OFF;
+    assert sv_next_mode(SV_MODE_OFF, 9) == SV_MODE_OFF;
+    assert sv_next_mode(SV_MODE_ON, 9) == SV_MODE_ON;
+    assert sv_accepts(SV_MODE_ON) == true;
+    assert sv_accepts(SV_MODE_OFF) == false;
+    assert sv_accepts(7) == false;
+    assert sv_show_disable(SV_MODE_ON) == true;
+    assert sv_show_disable(SV_MODE_OFF) == false;
+    assert sv_show_enable(SV_MODE_ON) == false;
+    assert sv_show_enable(SV_MODE_OFF) == true;
+    assert sv_show_enable(7) == true;
+    assert sv_exits(SV_ACT_QUIT) == true;
+    assert sv_exits(SV_ACT_DISABLE) == false;
+    assert sv_exits(SV_ACT_ENABLE) == false;
+    assert sv_exits(9) == false;
+}
+
+test sv_menu_view {
+    assert sv_title(SV_MODE_ON, SV_TS_RUNNING) == SV_TITLE_OK;
+    assert sv_title(SV_MODE_ON, SV_TS_NEEDS_LOGIN) == SV_TITLE_NO;
+    assert sv_title(SV_MODE_ON, SV_TS_OTHER) == SV_TITLE_NO;
+    assert sv_title(SV_MODE_ON, SV_TS_STOPPED) == SV_TITLE_NO;
+    assert sv_title(SV_MODE_OFF, SV_TS_RUNNING) == SV_TITLE_OFF;
+    assert sv_title(SV_MODE_OFF, SV_TS_OTHER) == SV_TITLE_OFF;
+    assert sv_status(SV_MODE_ON, SV_TS_RUNNING) == SV_TS_RUNNING;
+    assert sv_status(SV_MODE_ON, SV_TS_STARTING) == SV_TS_STARTING;
+    assert sv_status(SV_MODE_ON, SV_TS_NEEDS_MACHINE_AUTH) == SV_TS_NEEDS_MACHINE_AUTH;
+    assert sv_status(SV_MODE_OFF, SV_TS_RUNNING) == SV_ST_OFF;
+    assert sv_status(SV_MODE_OFF, SV_TS_NEEDS_LOGIN) == SV_ST_OFF;
+    assert sv_show_login(SV_MODE_ON, SV_TS_NEEDS_LOGIN) == true;
+    assert sv_show_login(SV_MODE_ON, SV_TS_RUNNING) == false;
+    assert sv_show_login(SV_MODE_OFF, SV_TS_NEEDS_LOGIN) == false;
+}
+
+test sv_agent_rules {
+    assert sv_writes_agent(true, false) == true;
+    assert sv_writes_agent(true, true) == false;
+    assert sv_writes_agent(false, false) == false;
+    assert sv_writes_agent(false, true) == false;
+    assert sv_quit_unloads_agent(true, false) == true;
+    assert sv_quit_unloads_agent(true, true) == false;
+    assert sv_quit_unloads_agent(false, false) == false;
+    assert sv_quit_unloads_agent(false, true) == false;
+}

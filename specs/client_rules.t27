@@ -1,0 +1,269 @@
+; specs/client_rules.t27 -- Claude Tunnel: the decisions of the client program
+; The client runs on the remote laptop. It forwards Claude traffic to the server over the tailnet, serves the PAC
+; file, sets the system up so Claude works only through the tunnel, and shows the state in the menu bar.
+; This spec decides: whether the client may start on this Mac (host guard, translocation) and its exit codes;
+; whether it may change the system; the mode and the server address source; the PAC state of a network service and
+; whether every service uses ours; the menu title, line codes, alerts and login offer for one check; how often the
+; checks run; when the system changes are applied on start; and whether "Vyklyuchit" ends the program.
+; Go runs the checks and the commands, reads the files, and maps the codes to the Russian texts (cmd/claude-tunnel,
+; internal/sysconf, internal/status).
+; Generated C: internal/rules/client_rules.h (scripts/gen-rules.sh). ASCII only.
+
+module ClaudeTunnelClientRules;
+
+; --- Exit codes -------------------------------------------------------------------------------------------------------
+pub const CL_EXIT_OK : u32 = 0;
+pub const CL_EXIT_FAIL : u32 = 1;
+pub const CL_EXIT_FORBIDDEN_HOST : u32 = 3;
+pub const CL_EXIT_TRANSLOCATED : u32 = 4;
+
+; --- Local ports: the raw TCP forwarder Claude uses as its proxy, and the PAC server ---------------------------------
+pub const CL_PROXY_PORT : u32 = 17890;
+pub const CL_PAC_PORT : u32 = 17891;
+
+; --- Checks: every 5 s the tunnel state is read; the full check runs on a change and every CL_WATCH_EVERY ticks ------
+pub const CL_WATCH_EVERY : u32 = 12;
+
+; --- The -mode flag: not given, server, client --------------------------------------------------------------------
+pub const CL_MODE_FLAG_NONE : u32 = 0;
+pub const CL_MODE_FLAG_SERVER : u32 = 1;
+pub const CL_MODE_FLAG_CLIENT : u32 = 2;
+
+; --- Where the server address comes from: -server-addr, Resources/server-addr, the default name ----------------------
+pub const CL_ADDR_FLAG : u32 = 0;
+pub const CL_ADDR_FILE : u32 = 1;
+pub const CL_ADDR_DEFAULT : u32 = 2;
+
+; --- PAC state of one network service: no URL or off, our URL on, another URL on -------------------------------------
+pub const CL_PAC_NONE : u32 = 0;
+pub const CL_PAC_OURS : u32 = 1;
+pub const CL_PAC_OTHER : u32 = 2;
+
+; --- Menu line codes ------------------------------------------------------------------------------------------------
+; Direct access to Claude: open (a direct dial got through), closed, not proven (no working tunnel in the same run:
+; without internet a failed direct dial proves nothing).
+pub const CL_DIRECT_OPEN : u32 = 0;
+pub const CL_DIRECT_CLOSED : u32 = 1;
+pub const CL_DIRECT_UNCHECKED : u32 = 2;
+; Claude sites through the tunnel: no, yes, not checked.
+pub const CL_SITES_NO : u32 = 0;
+pub const CL_SITES_YES : u32 = 1;
+pub const CL_SITES_UNCHECKED : u32 = 2;
+; Alert bits: a seeded build that needs a login needs a new build; the protection is not installed.
+pub const CL_ALERT_REBUILD : u32 = 1;
+pub const CL_ALERT_NO_PROTECTION : u32 = 2;
+
+; Host guard. Without a forbidden-hosts list (bare binary, dev run) the client may start. With a list it may start
+; only when this Mac's host ID was read and is not listed.
+pub fn cl_may_start(list_exists: bool, id_error: bool, listed: bool) -> bool {
+    if (list_exists == false) { return true; }
+    if (id_error) { return false; }
+    return listed == false;
+}
+
+; The start gate, before anything is written or started: a forbidden host wins over a translocated path.
+; CL_EXIT_OK means the start goes on.
+pub fn cl_gate(may_start: bool, translocated: bool) -> u32 {
+    if (may_start == false) { return CL_EXIT_FORBIDDEN_HOST; }
+    if (translocated) { return CL_EXIT_TRANSLOCATED; }
+    return CL_EXIT_OK;
+}
+
+; System changes are allowed: not with -no-system, not with the no-system variable set to any value, and not on the
+; server machine (its state dir exists).
+pub fn cl_should_apply(no_system_flag: bool, env_set: bool, server_dir_exists: bool) -> bool {
+    return no_system_flag == false and env_set == false and server_dir_exists == false;
+}
+
+; As cl_should_apply, and never from a translocated path.
+pub fn cl_system_allowed(no_system_flag: bool, env_set: bool, server_dir_exists: bool, translocated: bool) -> bool {
+    return cl_should_apply(no_system_flag, env_set, server_dir_exists) and translocated == false;
+}
+
+; -mode wins over the executable name; without it the server executable name selects the server.
+pub fn cl_mode_is_server(flag: u32, exe_is_server: bool) -> bool {
+    if (flag == CL_MODE_FLAG_SERVER) { return true; }
+    if (flag == CL_MODE_FLAG_CLIENT) { return false; }
+    return exe_is_server;
+}
+
+; -server-addr when given, else Resources/server-addr when it holds text, else the default.
+pub fn cl_addr_source(flag_set: bool, file_has_text: bool) -> u32 {
+    if (flag_set) { return CL_ADDR_FLAG; }
+    if (file_has_text) { return CL_ADDR_FILE; }
+    return CL_ADDR_DEFAULT;
+}
+
+; The PAC state of one service from its auto-proxy setting.
+pub fn cl_pac_state(enabled: bool, url_is_ours: bool, url_empty: bool) -> u32 {
+    if (enabled and url_is_ours) { return CL_PAC_OURS; }
+    if (enabled and url_empty == false) { return CL_PAC_OTHER; }
+    return CL_PAC_NONE;
+}
+
+; At least one service, and every one uses our PAC URL.
+pub fn cl_all_ours(total: u32, ours: u32) -> bool {
+    return total > 0 and ours == total;
+}
+
+; The title is OK only when the tunnel works and direct access is blocked on IPv4 and IPv6.
+pub fn cl_title_ok(tunnel_ok: bool, v4_blocked: bool, v6_blocked: bool) -> bool {
+    return tunnel_ok and v4_blocked and v6_blocked;
+}
+
+; The direct-access line.
+pub fn cl_direct(tunnel_ok: bool, v4_blocked: bool, v6_blocked: bool) -> u32 {
+    if (v4_blocked == false or v6_blocked == false) { return CL_DIRECT_OPEN; }
+    if (tunnel_ok) { return CL_DIRECT_CLOSED; }
+    return CL_DIRECT_UNCHECKED;
+}
+
+; The Claude sites line.
+pub fn cl_sites(checked: bool, all_ours: bool) -> u32 {
+    if (checked == false) { return CL_SITES_UNCHECKED; }
+    if (all_ours) { return CL_SITES_YES; }
+    return CL_SITES_NO;
+}
+
+; The home server line: found among the peers and online.
+pub fn cl_server_online(found: bool, online: bool) -> bool {
+    return found and online;
+}
+
+; The alert line, as CL_ALERT_* bits.
+pub fn cl_alerts(needs_login: bool, seeded: bool, protection_missing: bool) -> u32 {
+    var bits: u32 = 0;
+    if (needs_login and seeded) { bits = bits | CL_ALERT_REBUILD; }
+    if (protection_missing) { bits = bits | CL_ALERT_NO_PROTECTION; }
+    return bits;
+}
+
+; The login link is offered only to an unseeded client that needs a login; a seeded one needs a new build instead.
+pub fn cl_show_login(needs_login: bool, seeded: bool) -> bool {
+    return needs_login and seeded == false;
+}
+
+; Tick n of the 5 s watch runs the full check on a tunnel state change and every CL_WATCH_EVERY ticks.
+pub fn cl_watch_checks(state_changed: bool, tick: u32) -> bool {
+    return state_changed or tick % CL_WATCH_EVERY == 0;
+}
+
+; On start the system changes are applied when they are allowed and not yet installed.
+pub fn cl_auto_apply(allowed: bool, installed: bool) -> bool {
+    return allowed and installed == false;
+}
+
+; "Vyklyuchit" restores the settings and ends the program; it stays running when the restore failed.
+pub fn cl_disable_quits(allowed: bool, undo_ok: bool) -> bool {
+    return allowed == false or undo_ok;
+}
+
+test cl_start_rules {
+    // cl_may_start
+    assert cl_may_start(false, false, false) == true;
+    assert cl_may_start(false, true, true) == true;
+    assert cl_may_start(true, true, false) == false;
+    assert cl_may_start(true, true, true) == false;
+    assert cl_may_start(true, false, true) == false;
+    assert cl_may_start(true, false, false) == true;
+    // cl_gate
+    assert cl_gate(false, false) == CL_EXIT_FORBIDDEN_HOST;
+    assert cl_gate(false, true) == CL_EXIT_FORBIDDEN_HOST;
+    assert cl_gate(true, true) == CL_EXIT_TRANSLOCATED;
+    assert cl_gate(true, false) == CL_EXIT_OK;
+    assert CL_EXIT_OK == 0;
+    assert CL_EXIT_FAIL == 1;
+    assert CL_EXIT_FORBIDDEN_HOST == 3;
+    assert CL_EXIT_TRANSLOCATED == 4;
+    assert CL_PROXY_PORT == 17890;
+    assert CL_PAC_PORT == 17891;
+}
+
+test cl_system_rules {
+    assert cl_should_apply(false, false, false) == true;
+    assert cl_should_apply(true, false, false) == false;
+    assert cl_should_apply(false, true, false) == false;
+    assert cl_should_apply(false, false, true) == false;
+    assert cl_should_apply(true, true, true) == false;
+    assert cl_system_allowed(false, false, false, false) == true;
+    assert cl_system_allowed(false, false, false, true) == false;
+    assert cl_system_allowed(true, false, false, false) == false;
+    assert cl_system_allowed(false, true, false, false) == false;
+    assert cl_system_allowed(false, false, true, false) == false;
+    assert cl_system_allowed(true, true, true, true) == false;
+    assert cl_auto_apply(true, false) == true;
+    assert cl_auto_apply(true, true) == false;
+    assert cl_auto_apply(false, false) == false;
+    assert cl_auto_apply(false, true) == false;
+    assert cl_disable_quits(false, false) == true;
+    assert cl_disable_quits(false, true) == true;
+    assert cl_disable_quits(true, true) == true;
+    assert cl_disable_quits(true, false) == false;
+}
+
+test cl_mode_and_addr {
+    assert cl_mode_is_server(CL_MODE_FLAG_NONE, true) == true;
+    assert cl_mode_is_server(CL_MODE_FLAG_NONE, false) == false;
+    assert cl_mode_is_server(CL_MODE_FLAG_SERVER, false) == true;
+    assert cl_mode_is_server(CL_MODE_FLAG_SERVER, true) == true;
+    assert cl_mode_is_server(CL_MODE_FLAG_CLIENT, true) == false;
+    assert cl_mode_is_server(CL_MODE_FLAG_CLIENT, false) == false;
+    assert cl_addr_source(true, true) == CL_ADDR_FLAG;
+    assert cl_addr_source(true, false) == CL_ADDR_FLAG;
+    assert cl_addr_source(false, true) == CL_ADDR_FILE;
+    assert cl_addr_source(false, false) == CL_ADDR_DEFAULT;
+}
+
+test cl_pac_rules {
+    assert cl_pac_state(true, true, false) == CL_PAC_OURS;
+    assert cl_pac_state(true, false, false) == CL_PAC_OTHER;
+    assert cl_pac_state(true, false, true) == CL_PAC_NONE;
+    assert cl_pac_state(false, true, false) == CL_PAC_NONE;
+    assert cl_pac_state(false, false, false) == CL_PAC_NONE;
+    assert cl_pac_state(false, false, true) == CL_PAC_NONE;
+    assert cl_all_ours(0, 0) == false;
+    assert cl_all_ours(1, 1) == true;
+    assert cl_all_ours(3, 3) == true;
+    assert cl_all_ours(3, 2) == false;
+    assert cl_all_ours(2, 0) == false;
+}
+
+test cl_menu_rules {
+    assert cl_title_ok(true, true, true) == true;
+    assert cl_title_ok(false, true, true) == false;
+    assert cl_title_ok(true, false, true) == false;
+    assert cl_title_ok(true, true, false) == false;
+    assert cl_direct(true, true, true) == CL_DIRECT_CLOSED;
+    assert cl_direct(false, true, true) == CL_DIRECT_UNCHECKED;
+    assert cl_direct(true, false, true) == CL_DIRECT_OPEN;
+    assert cl_direct(true, true, false) == CL_DIRECT_OPEN;
+    assert cl_direct(false, false, true) == CL_DIRECT_OPEN;
+    assert cl_direct(false, false, false) == CL_DIRECT_OPEN;
+    assert cl_sites(false, true) == CL_SITES_UNCHECKED;
+    assert cl_sites(false, false) == CL_SITES_UNCHECKED;
+    assert cl_sites(true, true) == CL_SITES_YES;
+    assert cl_sites(true, false) == CL_SITES_NO;
+    assert cl_server_online(true, true) == true;
+    assert cl_server_online(true, false) == false;
+    assert cl_server_online(false, true) == false;
+    assert cl_alerts(false, false, false) == 0;
+    assert cl_alerts(true, true, false) == CL_ALERT_REBUILD;
+    assert cl_alerts(true, false, false) == 0;
+    assert cl_alerts(false, true, false) == 0;
+    assert cl_alerts(false, false, true) == CL_ALERT_NO_PROTECTION;
+    assert cl_alerts(true, true, true) == 3;
+    assert cl_show_login(true, false) == true;
+    assert cl_show_login(true, true) == false;
+    assert cl_show_login(false, false) == false;
+}
+
+test cl_watch_rules {
+    assert cl_watch_checks(true, 1) == true;
+    assert cl_watch_checks(false, 1) == false;
+    assert cl_watch_checks(false, 11) == false;
+    assert cl_watch_checks(false, 12) == true;
+    assert cl_watch_checks(false, 13) == false;
+    assert cl_watch_checks(false, 24) == true;
+    assert cl_watch_checks(false, 0) == true;
+    assert CL_WATCH_EVERY == 12;
+}

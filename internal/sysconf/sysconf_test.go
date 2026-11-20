@@ -1,0 +1,615 @@
+package sysconf
+
+import (
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"reflect"
+	"strings"
+	"testing"
+)
+
+const goldenAnchor = `block return out quick inet from any to 160.79.104.0/23
+block return out quick inet6 from any to 2607:6bc0::/48
+`
+
+const goldenDaemon = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.claude-tunnel.pf</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>/sbin/pfctl -E; /sbin/pfctl -a com.apple/claude-tunnel -f &#39;/Library/Application Support/ClaudeTunnel/pf.anchor&#39;</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`
+
+const goldenAgent = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.claude-tunnel.client</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel</string>
+		<string>-x</string>
+		<string>a&amp;b&lt;c&gt;</string>
+	</array>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`
+
+var goldenServices = []string{"Wi-Fi", "USB 10/100 LAN", `Bob's "Net"`}
+
+var goldenInstall = `#!/bin/sh
+# Claude Tunnel: install (runs once as root)
+set -e
+/bin/mkdir -p '/Library/Application Support/ClaudeTunnel'
+/usr/bin/printf '%s' 'block return out quick inet from any to 160.79.104.0/23
+block return out quick inet6 from any to 2607:6bc0::/48
+' > '/Library/Application Support/ClaudeTunnel/pf.anchor'
+/usr/sbin/chown root:wheel '/Library/Application Support/ClaudeTunnel/pf.anchor'
+/bin/chmod 644 '/Library/Application Support/ClaudeTunnel/pf.anchor'
+/usr/bin/printf '%s' '` + goldenDaemon + `' > '/Library/LaunchDaemons/local.claude-tunnel.pf.plist'
+/usr/sbin/chown root:wheel '/Library/LaunchDaemons/local.claude-tunnel.pf.plist'
+/bin/chmod 644 '/Library/LaunchDaemons/local.claude-tunnel.pf.plist'
+/bin/launchctl bootout 'system/local.claude-tunnel.pf' 2>/dev/null || true
+/bin/launchctl bootstrap system '/Library/LaunchDaemons/local.claude-tunnel.pf.plist'
+/usr/sbin/networksetup '-setautoproxyurl' 'Wi-Fi' 'http://127.0.0.1:17891/proxy.pac'
+/usr/sbin/networksetup '-setautoproxyurl' 'USB 10/100 LAN' 'http://127.0.0.1:17891/proxy.pac'
+/usr/sbin/networksetup '-setautoproxyurl' 'Bob'\''s "Net"' 'http://127.0.0.1:17891/proxy.pac'
+`
+
+var goldenBackup = []ServiceProxy{
+	{Service: "Wi-Fi", AutoProxy: AutoProxy{}},
+	{Service: "USB 10/100 LAN", AutoProxy: AutoProxy{URL: "http://corp/proxy.pac", Enabled: true}},
+	{Service: `Bob's "Net"`, AutoProxy: AutoProxy{URL: "http://old/x.pac", Enabled: false}},
+}
+
+const goldenUninstall = `#!/bin/sh
+# Claude Tunnel: uninstall (runs once as root)
+set -e
+/bin/launchctl bootout 'system/local.claude-tunnel.pf' 2>/dev/null || true
+/sbin/pfctl -a 'com.apple/claude-tunnel' -F all
+/bin/rm -f '/Library/LaunchDaemons/local.claude-tunnel.pf.plist' '/Library/Application Support/ClaudeTunnel/pf.anchor'
+/bin/rmdir '/Library/Application Support/ClaudeTunnel' 2>/dev/null || true
+/usr/sbin/networksetup '-setautoproxystate' 'Wi-Fi' 'off'
+/usr/sbin/networksetup '-setautoproxyurl' 'USB 10/100 LAN' 'http://corp/proxy.pac'
+/usr/sbin/networksetup '-setautoproxystate' 'USB 10/100 LAN' 'on'
+/usr/sbin/networksetup '-setautoproxyurl' 'Bob'\''s "Net"' 'http://old/x.pac'
+/usr/sbin/networksetup '-setautoproxystate' 'Bob'\''s "Net"' 'off'
+`
+
+func goldenPaths() Paths {
+	return Paths{
+		AnchorFile:  "/Library/Application Support/ClaudeTunnel/pf.anchor",
+		DaemonPlist: "/Library/LaunchDaemons/local.claude-tunnel.pf.plist",
+	}
+}
+
+func diff(t *testing.T, name, got, want string) {
+	t.Helper()
+	if got == want {
+		return
+	}
+	gl, wl := strings.Split(got, "\n"), strings.Split(want, "\n")
+	for i := 0; i < len(gl) || i < len(wl); i++ {
+		var g, w string
+		if i < len(gl) {
+			g = gl[i]
+		}
+		if i < len(wl) {
+			w = wl[i]
+		}
+		if g != w {
+			t.Fatalf("%s differs at line %d:\n got: %q\nwant: %q", name, i+1, g, w)
+		}
+	}
+	t.Fatalf("%s differs", name)
+}
+
+func TestGoldenText(t *testing.T) {
+	diff(t, "anchor", PFAnchor(), goldenAnchor)
+	diff(t, "daemon plist", DaemonPlist(goldenPaths().AnchorFile), goldenDaemon)
+	diff(t, "agent plist", AgentPlist("local.claude-tunnel.client", "/Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel", []string{"-x", "a&b<c>"}), goldenAgent)
+	diff(t, "install script", InstallScript(goldenServices, goldenPaths()), goldenInstall)
+	diff(t, "uninstall script", UninstallScript(goldenBackup, goldenPaths()), goldenUninstall)
+}
+
+// shWords splits a line made only of single-quoted words and \' joins, as
+// shQuote produces, back into words. Unquoted words are kept as they are.
+func shWords(t *testing.T, line string) []string {
+	t.Helper()
+	var words []string
+	var cur strings.Builder
+	inWord, inQuote := false, false
+	for i := 0; i < len(line); i++ {
+		c := line[i]
+		switch {
+		case inQuote:
+			if c == '\'' {
+				inQuote = false
+			} else {
+				cur.WriteByte(c)
+			}
+		case c == '\'':
+			inQuote, inWord = true, true
+		case c == '\\' && i+1 < len(line):
+			i++
+			cur.WriteByte(line[i])
+			inWord = true
+		case c == ' ':
+			if inWord {
+				words = append(words, cur.String())
+				cur.Reset()
+				inWord = false
+			}
+		default:
+			cur.WriteByte(c)
+			inWord = true
+		}
+	}
+	if inQuote {
+		t.Fatalf("unterminated quote in %q", line)
+	}
+	if inWord {
+		words = append(words, cur.String())
+	}
+	return words
+}
+
+func TestShQuoteRoundTrip(t *testing.T) {
+	for _, s := range []string{"", "plain", "with space", `Bob's "Net"`, "'", "''x'", `a\b$c` + "`d`", "multi\nline"} {
+		got := shWords(t, "cmd "+shQuote(s))
+		if len(got) != 2 || got[1] != s {
+			t.Errorf("shQuote(%q) round trip = %q", s, got)
+		}
+	}
+	var line string
+	for _, l := range strings.Split(goldenInstall, "\n") {
+		if strings.Contains(l, "Bob") {
+			line = l
+		}
+	}
+	want := []string{"/usr/sbin/networksetup", "-setautoproxyurl", `Bob's "Net"`, "http://127.0.0.1:17891/proxy.pac"}
+	if got := shWords(t, line); !reflect.DeepEqual(got, want) {
+		t.Errorf("install line %q -> %q", line, got)
+	}
+}
+
+func TestAppleScriptString(t *testing.T) {
+	if got := appleScriptString(`/a b/c"d\e`); got != `"/a b/c\"d\\e"` {
+		t.Fatalf("got %s", got)
+	}
+}
+
+const sampleServices = "An asterisk (*) denotes that a network service is disabled.\n" +
+	"Pixel 6\nUSB 10/100 LAN\nWi-Fi\n*Thunderbolt Bridge\niPhone USB\nBob's \"Net\"\n\n"
+
+func TestParseServices(t *testing.T) {
+	want := []string{"Pixel 6", "USB 10/100 LAN", "Wi-Fi", "iPhone USB", `Bob's "Net"`}
+	if got := ParseServices(sampleServices); !reflect.DeepEqual(got, want) {
+		t.Fatalf("got %q", got)
+	}
+	if got := ParseServices("Wi-Fi\r\n"); !reflect.DeepEqual(got, []string{"Wi-Fi"}) {
+		t.Fatalf("no header: got %q", got)
+	}
+}
+
+func TestParseAutoProxy(t *testing.T) {
+	cases := []struct {
+		in   string
+		want AutoProxy
+	}{
+		{"URL: (null)\nEnabled: No\n", AutoProxy{}},
+		{"URL: http://corp/proxy.pac\nEnabled: Yes\n", AutoProxy{URL: "http://corp/proxy.pac", Enabled: true}},
+		{"URL: http://x/y.pac\nEnabled: No", AutoProxy{URL: "http://x/y.pac"}},
+	}
+	for _, c := range cases {
+		got, err := ParseAutoProxy(c.in)
+		if err != nil || got != c.want {
+			t.Errorf("ParseAutoProxy(%q) = %+v, %v; want %+v", c.in, got, err, c.want)
+		}
+	}
+	if _, err := ParseAutoProxy("** Error: unknown service\n"); err == nil {
+		t.Error("garbage accepted")
+	}
+}
+
+func TestPACArgs(t *testing.T) {
+	if got := SetPACArgs("Wi-Fi", "http://u"); !reflect.DeepEqual(got, []string{"-setautoproxyurl", "Wi-Fi", "http://u"}) {
+		t.Errorf("SetPACArgs = %q", got)
+	}
+	if got := RestorePACArgs("Wi-Fi", AutoProxy{}); !reflect.DeepEqual(got, [][]string{{"-setautoproxystate", "Wi-Fi", "off"}}) {
+		t.Errorf("restore none = %q", got)
+	}
+	want := [][]string{{"-setautoproxyurl", "Wi-Fi", "http://p"}, {"-setautoproxystate", "Wi-Fi", "on"}}
+	if got := RestorePACArgs("Wi-Fi", AutoProxy{URL: "http://p", Enabled: true}); !reflect.DeepEqual(got, want) {
+		t.Errorf("restore url = %q", got)
+	}
+}
+
+func TestShouldApply(t *testing.T) {
+	cases := []struct {
+		flag      bool
+		env       string
+		serverDir bool
+		want      bool
+	}{
+		{false, "", false, true},
+		{true, "", false, false},
+		{false, "1", false, false},
+		{false, "0", false, false},
+		{false, "", true, false},
+		{true, "1", true, false},
+	}
+	for _, c := range cases {
+		if got := ShouldApply(c.flag, c.env, c.serverDir); got != c.want {
+			t.Errorf("ShouldApply(%v, %q, %v) = %v, want %v", c.flag, c.env, c.serverDir, got, c.want)
+		}
+	}
+}
+
+func TestRealConstructorsRefuseUnderTest(t *testing.T) {
+	if r, err := NewRealRunner(); err == nil || r != nil {
+		t.Fatal("NewRealRunner works under go test")
+	}
+	if _, err := RealPaths(""); err == nil {
+		t.Fatal("RealPaths works under go test")
+	}
+}
+
+// fakeRunner records every command and never executes anything.
+type fakeRunner struct {
+	t        *testing.T
+	calls    [][]string
+	scripts  []string
+	services string
+	proxies  map[string]string
+	adminErr error
+}
+
+func (f *fakeRunner) Run(name string, args ...string) ([]byte, error) {
+	f.calls = append(f.calls, append([]string{name}, args...))
+	switch name {
+	case networksetupBin:
+		if len(args) == 1 && args[0] == "-listallnetworkservices" {
+			return []byte(f.services), nil
+		}
+		if len(args) == 2 && args[0] == "-getautoproxyurl" {
+			out, ok := f.proxies[args[1]]
+			if !ok {
+				f.t.Errorf("unknown service %q", args[1])
+			}
+			return []byte(out), nil
+		}
+	case osascriptBin:
+		if len(args) == 2 && args[0] == "-e" {
+			const pre = `do shell script "/bin/sh " & quoted form of "`
+			const post = `" with administrator privileges`
+			cmd := args[1]
+			if !strings.HasPrefix(cmd, pre) || !strings.HasSuffix(cmd, post) {
+				f.t.Fatalf("bad osascript command %q", cmd)
+			}
+			lit := cmd[len(pre) : len(cmd)-len(post)]
+			path := strings.NewReplacer(`\\`, `\`, `\"`, `"`).Replace(lit)
+			data, err := os.ReadFile(path)
+			if err != nil {
+				f.t.Fatalf("script not readable at run time: %v", err)
+			}
+			f.scripts = append(f.scripts, string(data))
+			return nil, f.adminErr
+		}
+	}
+	f.t.Errorf("unexpected command %s %q", name, args)
+	return nil, errors.New("unexpected command")
+}
+
+const original = `{"model": "opus", "env": {"FOO": "bar"}}`
+
+func testPaths(t *testing.T) (Paths, string) {
+	tmp := t.TempDir()
+	home := filepath.Join(tmp, "home")
+	state := filepath.Join(home, "Library", "Application Support", "ClaudeTunnel")
+	p := Paths{
+		Settings:       filepath.Join(home, ".claude", "settings.json"),
+		StateDir:       state,
+		BackupDir:      filepath.Join(state, "backup"),
+		Installed:      filepath.Join(state, "installed.json"),
+		AgentPlist:     filepath.Join(home, "Library", "LaunchAgents", "local.claude-tunnel.client.plist"),
+		Exe:            filepath.Join(tmp, "Claude Tunnel.app", "Contents", "MacOS", "claude-tunnel"),
+		ServerStateDir: filepath.Join(home, "Library", "Application Support", "ClaudeTunnelServer"),
+		AnchorFile:     filepath.Join(tmp, "Library", "Application Support", "ClaudeTunnel", "pf.anchor"),
+		DaemonPlist:    filepath.Join(tmp, "Library", "LaunchDaemons", "local.claude-tunnel.pf.plist"),
+	}
+	if err := os.MkdirAll(filepath.Dir(p.Settings), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Settings, []byte(original), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	return p, tmp
+}
+
+func newFake(t *testing.T) *fakeRunner {
+	return &fakeRunner{
+		t:        t,
+		services: "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nUSB 10/100 LAN\n*Thunderbolt Bridge\nBob's \"Net\"\n",
+		proxies: map[string]string{
+			"Wi-Fi":          "URL: (null)\nEnabled: No\n",
+			"USB 10/100 LAN": "URL: http://corp/proxy.pac\nEnabled: Yes\n",
+			`Bob's "Net"`:    "URL: http://old/x.pac\nEnabled: No\n",
+		},
+	}
+}
+
+// assertLibraryOnlyInTemp fails if any "/Library" in s is outside tmp.
+func assertLibraryOnlyInTemp(t *testing.T, tmp, s string) {
+	t.Helper()
+	s = strings.ReplaceAll(s, tmp, "<TMP>")
+	for i := 0; ; {
+		j := strings.Index(s[i:], "/Library")
+		if j < 0 {
+			return
+		}
+		at := i + j
+		if !strings.HasSuffix(s[:at], "<TMP>") && !strings.HasSuffix(s[:at], "<TMP>/home") {
+			t.Fatalf("/Library path outside the temp dir: %q", s[max(0, at-40):min(len(s), at+60)])
+		}
+		i = at + 1
+	}
+}
+
+func semantic(t *testing.T, data []byte) any {
+	t.Helper()
+	var v any
+	if err := json.Unmarshal(data, &v); err != nil {
+		t.Fatal(err)
+	}
+	return v
+}
+
+func TestApplyAndUndo(t *testing.T) {
+	p, tmp := testPaths(t)
+	f := newFake(t)
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	services := []string{"Wi-Fi", "USB 10/100 LAN", `Bob's "Net"`}
+	wantCalls := [][]string{
+		{networksetupBin, "-listallnetworkservices"},
+		{networksetupBin, "-getautoproxyurl", "Wi-Fi"},
+		{networksetupBin, "-getautoproxyurl", "USB 10/100 LAN"},
+		{networksetupBin, "-getautoproxyurl", `Bob's "Net"`},
+		{osascriptBin, "-e", adminCommand(filepath.Join(p.StateDir, installName))},
+	}
+	if !reflect.DeepEqual(f.calls, wantCalls) {
+		t.Fatalf("Apply calls:\n%q\nwant:\n%q", f.calls, wantCalls)
+	}
+	if len(f.scripts) != 1 || f.scripts[0] != InstallScript(services, p) {
+		t.Fatalf("install script:\n%v", f.scripts)
+	}
+	all := strings.Join(f.scripts, "\n")
+	for _, c := range f.calls {
+		all += "\n" + strings.Join(c, " ")
+	}
+	assertLibraryOnlyInTemp(t, tmp, all)
+
+	// Effects of Apply.
+	data, err := os.ReadFile(p.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), `"HTTPS_PROXY": "http://127.0.0.1:17890"`) {
+		t.Fatalf("settings.json: %s", data)
+	}
+	agent, err := os.ReadFile(p.AgentPlist)
+	if err != nil || string(agent) != AgentPlist("local.claude-tunnel.client", p.Exe, nil) {
+		t.Fatalf("agent plist: %v\n%s", err, agent)
+	}
+	if !IsInstalled(p) {
+		t.Fatal("installed.json missing")
+	}
+	backup, err := loadBackup(p)
+	if err != nil || !reflect.DeepEqual(backup, goldenBackup) {
+		t.Fatalf("backup %+v, %v", backup, err)
+	}
+	if _, err := os.Stat(filepath.Join(p.StateDir, installName)); !os.IsNotExist(err) {
+		t.Fatal("install script left on disk")
+	}
+
+	// A second Apply is a no-op.
+	n := len(f.calls)
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != n {
+		t.Fatalf("second Apply ran %q", f.calls[n:])
+	}
+
+	// Undo.
+	if err := Undo(f, p); err != nil {
+		t.Fatal(err)
+	}
+	undoCalls := f.calls[n:]
+	wantUndo := [][]string{{osascriptBin, "-e", adminCommand(filepath.Join(p.StateDir, uninstallName))}}
+	if !reflect.DeepEqual(undoCalls, wantUndo) {
+		t.Fatalf("Undo calls %q", undoCalls)
+	}
+	uninstall := f.scripts[1]
+	if uninstall != UninstallScript(goldenBackup, p) {
+		t.Fatalf("uninstall script:\n%s", uninstall)
+	}
+	assertLibraryOnlyInTemp(t, tmp, uninstall+strings.Join(undoCalls[0], " "))
+
+	// Every install action has its reverse in the uninstall script.
+	install := f.scripts[0]
+	for _, svc := range services {
+		set := networksetupBin + " " + shLine(SetPACArgs(svc, "http://127.0.0.1:17891/proxy.pac")...)
+		if !strings.Contains(install, set) {
+			t.Fatalf("install does not set PAC on %q", svc)
+		}
+		if !strings.Contains(uninstall, networksetupBin+" "+shQuote("-setautoproxystate")+" "+shQuote(svc)+" ") {
+			t.Errorf("uninstall does not restore %q", svc)
+		}
+	}
+	pairs := map[string]string{
+		"/bin/launchctl bootstrap system " + shQuote(p.DaemonPlist): "/bin/launchctl bootout " + shQuote("system/local.claude-tunnel.pf"),
+		"> " + shQuote(p.AnchorFile):                                "/sbin/pfctl -a 'com.apple/claude-tunnel' -F all",
+		"> " + shQuote(p.DaemonPlist):                               "/bin/rm -f " + shQuote(p.DaemonPlist) + " " + shQuote(p.AnchorFile),
+	}
+	for in, out := range pairs {
+		if !strings.Contains(install, in) {
+			t.Errorf("install lacks %q", in)
+		}
+		if !strings.Contains(uninstall, out) {
+			t.Errorf("uninstall lacks %q", out)
+		}
+	}
+	if strings.Contains(uninstall, "pfctl -d") || strings.Contains(uninstall, "pfctl -X") {
+		t.Error("uninstall disables pf")
+	}
+
+	// Effects of Undo.
+	data, err = os.ReadFile(p.Settings)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(semantic(t, data), semantic(t, []byte(original))) {
+		t.Fatalf("settings.json not restored: %s", data)
+	}
+	for _, f := range []string{p.AgentPlist, p.Installed, filepath.Join(p.BackupDir, proxiesName), filepath.Join(p.StateDir, uninstallName)} {
+		if _, err := os.Stat(f); !os.IsNotExist(err) {
+			t.Errorf("%s left after Undo", f)
+		}
+	}
+
+	// A second Undo is a no-op.
+	n = len(f.calls)
+	if err := Undo(f, p); err != nil {
+		t.Fatal(err)
+	}
+	if len(f.calls) != n {
+		t.Fatalf("second Undo ran %q", f.calls[n:])
+	}
+}
+
+func TestApplyRefusesOnServerMachine(t *testing.T) {
+	p, _ := testPaths(t)
+	if err := os.MkdirAll(p.ServerStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f := newFake(t)
+	if err := Apply(f, p); !errors.Is(err, ErrServerMachine) {
+		t.Fatalf("Apply err = %v, want ErrServerMachine", err)
+	}
+	if err := Undo(f, p); !errors.Is(err, ErrServerMachine) {
+		t.Fatalf("Undo err = %v, want ErrServerMachine", err)
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("commands ran: %q", f.calls)
+	}
+	data, _ := os.ReadFile(p.Settings)
+	if string(data) != original {
+		t.Fatal("settings.json changed on the server machine")
+	}
+	if _, err := os.Stat(p.StateDir); !os.IsNotExist(err) {
+		t.Fatal("state dir written on the server machine")
+	}
+}
+
+func TestApplyCancelledAdminPromptKeepsBackup(t *testing.T) {
+	p, _ := testPaths(t)
+	f := newFake(t)
+	f.adminErr = errors.New("User canceled. (-128)")
+	if err := Apply(f, p); err == nil {
+		t.Fatal("Apply succeeded with a failed admin prompt")
+	}
+	if IsInstalled(p) {
+		t.Fatal("installed.json written after a failed admin prompt")
+	}
+	// The retry reuses the saved proxy state and does not query again.
+	f.adminErr = nil
+	n := len(f.calls)
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range f.calls[n:] {
+		if len(c) > 1 && c[1] == "-getautoproxyurl" {
+			t.Fatalf("saved service queried again: %q", c)
+		}
+	}
+	backup, err := loadBackup(p)
+	if err != nil || !reflect.DeepEqual(backup, goldenBackup) {
+		t.Fatalf("backup changed: %+v, %v", backup, err)
+	}
+}
+
+func TestBackupSkipsOurOwnPAC(t *testing.T) {
+	p, _ := testPaths(t)
+	f := newFake(t)
+	f.proxies["Wi-Fi"] = "URL: http://127.0.0.1:17891/proxy.pac\nEnabled: Yes\n"
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	backup, _ := loadBackup(p)
+	if backup[0].Service != "Wi-Fi" || backup[0].AutoProxy != (AutoProxy{}) {
+		t.Fatalf("own PAC saved as previous: %+v", backup[0])
+	}
+}
+
+func TestPathsMustBeAbsolute(t *testing.T) {
+	p, _ := testPaths(t)
+	p.AnchorFile = "relative/pf.anchor"
+	f := newFake(t)
+	if err := Apply(f, p); err == nil {
+		t.Fatal("relative path accepted")
+	}
+	if len(f.calls) != 0 {
+		t.Fatalf("commands ran: %q", f.calls)
+	}
+}
+
+const goldenServerAgent = `<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>local.claude-tunnel.server</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server</string>
+	</array>
+	<key>KeepAlive</key>
+	<dict>
+		<key>PathState</key>
+		<dict>
+			<key>/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server</key>
+			<true/>
+		</dict>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+</dict>
+</plist>
+`
+
+func TestGoldenServerAgent(t *testing.T) {
+	exe := "/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
+	got := KeepAliveAgentPlist("local.claude-tunnel.server", exe)
+	diff(t, "server agent plist", got, goldenServerAgent)
+	if strings.Contains(got, "/bin/sh") || strings.Contains(got, "SuccessfulExit") {
+		t.Fatal("server agent must exec the binary directly and keep alive by PathState")
+	}
+}

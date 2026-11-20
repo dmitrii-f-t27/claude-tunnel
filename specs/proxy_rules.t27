@@ -1,0 +1,247 @@
+; specs/proxy_rules.t27 -- Claude Tunnel: what the server proxy allows
+; The server is an HTTP CONNECT proxy on the tailnet. It accepts only CONNECT to port 443, and dials only public
+; addresses: never loopback, private, link-local, carrier-grade NAT, "this network" or multicast, so a peer cannot
+; use it to reach the LAN behind the server.
+; This spec decides the verdict of a request (method, host, port), the verdict after name resolution and after the
+; dial, and which resolved IPv4 and IPv6 addresses may be dialed.
+; Go reads the request and the addresses, and maps the verdicts to replies and log lines (internal/proxy).
+; Generated C: internal/rules/proxy_rules.h (scripts/gen-rules.sh). ASCII only.
+
+module ClaudeTunnelProxyRules;
+
+; --- Ports -----------------------------------------------------------------------------------------------------------
+; The tailnet listener of the server proxy.
+pub const PX_LISTEN_PORT : u32 = 8443;
+; The only port a CONNECT may ask for.
+pub const PX_PORT_TLS : u32 = 443;
+
+; --- Verdicts (an HTTP status, or PX_GO to go on) --------------------------------------------------------------------
+pub const PX_GO : u32 = 0;
+pub const PX_BAD_REQUEST : u32 = 400;
+pub const PX_FORBIDDEN : u32 = 403;
+pub const PX_METHOD_NOT_ALLOWED : u32 = 405;
+pub const PX_BAD_GATEWAY : u32 = 502;
+
+; The request line: only CONNECT; then a host must be present; then the port must be 443.
+; port is the number Go parsed strictly from the request (0 when it is not a canonical decimal port).
+pub fn px_request(is_connect: bool, host_ok: bool, port: u32) -> u32 {
+    if (is_connect == false) { return PX_METHOD_NOT_ALLOWED; }
+    if (host_ok == false) { return PX_BAD_REQUEST; }
+    if (port != PX_PORT_TLS) { return PX_FORBIDDEN; }
+    return PX_GO;
+}
+
+; After name resolution: a failed lookup is a bad gateway; no allowed address is forbidden.
+pub fn px_after_resolve(resolved: bool, allowed: u32) -> u32 {
+    if (resolved == false) { return PX_BAD_GATEWAY; }
+    if (allowed == 0) { return PX_FORBIDDEN; }
+    return PX_GO;
+}
+
+; After dialing every allowed address in turn: none answered is a bad gateway.
+pub fn px_after_dial(connected: bool) -> u32 {
+    if (connected == false) { return PX_BAD_GATEWAY; }
+    return PX_GO;
+}
+
+; An IPv4 address a.b.c.d may be dialed unless it is in 0/8, 10/8, 100.64/10, 127/8, 169.254/16, 172.16/12,
+; 192.168/16 or 224/4. c and d do not decide; they are part of the address for the reader.
+pub fn px_v4_allowed(a: u8, b: u8, c: u8, d: u8) -> bool {
+    if (a == 0) { return false; }
+    if (a == 10) { return false; }
+    if (a == 100 and (b & 192) == 64) { return false; }
+    if (a == 127) { return false; }
+    if (a == 169 and b == 254) { return false; }
+    if (a == 172 and (b & 240) == 16) { return false; }
+    if (a == 192 and b == 168) { return false; }
+    if ((a & 240) == 224) { return false; }
+    return true;
+}
+
+; An IPv6 address (16 bytes, network order) may be dialed unless it is ::, ::1, in fc00::/7, fe80::/10 or ff00::/8.
+; An IPv4-mapped address ::ffff:a.b.c.d follows the IPv4 rule.
+pub fn px_v6_allowed(ip: [16]u8) -> bool {
+    var zeros: u32 = 0;
+    var i: u32 = 0;
+    while (i < 10) {
+        if (ip[i] == 0) { zeros = zeros + 1; }
+        i = i + 1;
+    }
+    if (zeros == 10 and ip[10] == 255 and ip[11] == 255) {
+        return px_v4_allowed(ip[12], ip[13], ip[14], ip[15]);
+    }
+    var head: u32 = 0;
+    i = 0;
+    while (i < 15) {
+        if (ip[i] == 0) { head = head + 1; }
+        i = i + 1;
+    }
+    if (head == 15 and ip[15] == 0) { return false; }
+    if (head == 15 and ip[15] == 1) { return false; }
+    if ((ip[0] & 254) == 252) { return false; }
+    if (ip[0] == 254 and (ip[1] & 192) == 128) { return false; }
+    if (ip[0] == 255) { return false; }
+    return true;
+}
+
+test px_request_order {
+    // Not CONNECT wins over everything else.
+    assert px_request(false, false, 0) == PX_METHOD_NOT_ALLOWED;
+    assert px_request(false, true, 443) == PX_METHOD_NOT_ALLOWED;
+    // No host wins over the port.
+    assert px_request(true, false, 80) == PX_BAD_REQUEST;
+    assert px_request(true, false, 443) == PX_BAD_REQUEST;
+    // Only 443 goes on.
+    assert px_request(true, true, 443) == PX_GO;
+    assert px_request(true, true, 80) == PX_FORBIDDEN;
+    assert px_request(true, true, 0) == PX_FORBIDDEN;
+    assert px_request(true, true, 442) == PX_FORBIDDEN;
+    assert px_request(true, true, 444) == PX_FORBIDDEN;
+    assert px_request(true, true, 8443) == PX_FORBIDDEN;
+    assert px_request(true, true, 65535) == PX_FORBIDDEN;
+    assert PX_PORT_TLS == 443;
+    assert PX_LISTEN_PORT == 8443;
+}
+
+test px_after_resolve_and_dial {
+    assert px_after_resolve(false, 0) == PX_BAD_GATEWAY;
+    assert px_after_resolve(false, 3) == PX_BAD_GATEWAY;
+    assert px_after_resolve(true, 0) == PX_FORBIDDEN;
+    assert px_after_resolve(true, 1) == PX_GO;
+    assert px_after_resolve(true, 7) == PX_GO;
+    assert px_after_dial(false) == PX_BAD_GATEWAY;
+    assert px_after_dial(true) == PX_GO;
+}
+
+test px_v4_classes {
+    // 0/8
+    assert px_v4_allowed(0, 0, 0, 0) == false;
+    assert px_v4_allowed(0, 255, 255, 255) == false;
+    assert px_v4_allowed(1, 0, 0, 0) == true;
+    // 10/8
+    assert px_v4_allowed(9, 255, 255, 255) == true;
+    assert px_v4_allowed(10, 0, 0, 0) == false;
+    assert px_v4_allowed(10, 255, 255, 255) == false;
+    assert px_v4_allowed(11, 0, 0, 0) == true;
+    // 100.64/10
+    assert px_v4_allowed(100, 63, 255, 255) == true;
+    assert px_v4_allowed(100, 64, 0, 0) == false;
+    assert px_v4_allowed(100, 127, 255, 255) == false;
+    assert px_v4_allowed(100, 128, 0, 0) == true;
+    assert px_v4_allowed(99, 64, 0, 0) == true;
+    assert px_v4_allowed(101, 64, 0, 0) == true;
+    // 127/8
+    assert px_v4_allowed(126, 255, 255, 255) == true;
+    assert px_v4_allowed(127, 0, 0, 1) == false;
+    assert px_v4_allowed(127, 255, 255, 255) == false;
+    assert px_v4_allowed(128, 0, 0, 0) == true;
+    // 169.254/16
+    assert px_v4_allowed(169, 253, 255, 255) == true;
+    assert px_v4_allowed(169, 254, 0, 0) == false;
+    assert px_v4_allowed(169, 254, 255, 255) == false;
+    assert px_v4_allowed(169, 255, 0, 0) == true;
+    // 172.16/12
+    assert px_v4_allowed(172, 15, 255, 255) == true;
+    assert px_v4_allowed(172, 16, 0, 0) == false;
+    assert px_v4_allowed(172, 31, 255, 255) == false;
+    assert px_v4_allowed(172, 32, 0, 0) == true;
+    // 192.168/16
+    assert px_v4_allowed(192, 167, 255, 255) == true;
+    assert px_v4_allowed(192, 168, 0, 0) == false;
+    assert px_v4_allowed(192, 168, 255, 255) == false;
+    assert px_v4_allowed(192, 169, 0, 0) == true;
+    // 224/4
+    assert px_v4_allowed(223, 255, 255, 255) == true;
+    assert px_v4_allowed(224, 0, 0, 0) == false;
+    assert px_v4_allowed(239, 255, 255, 255) == false;
+    assert px_v4_allowed(240, 0, 0, 0) == true;
+    assert px_v4_allowed(255, 255, 255, 255) == true;
+    // Public addresses.
+    assert px_v4_allowed(160, 79, 104, 10) == true;
+    assert px_v4_allowed(8, 8, 8, 8) == true;
+}
+
+test px_v6_classes {
+    var ip: [16]u8 = [0; 16];
+    // ::
+    assert px_v6_allowed(ip) == false;
+    // ::1
+    ip[15] = 1;
+    assert px_v6_allowed(ip) == false;
+    // ::2 is not special
+    ip[15] = 2;
+    assert px_v6_allowed(ip) == true;
+    // ::1:0:0:1 is not loopback
+    ip[15] = 1;
+    ip[9] = 1;
+    assert px_v6_allowed(ip) == true;
+    ip[9] = 0;
+    ip[15] = 0;
+    // fc00::/7
+    ip[0] = 251;
+    assert px_v6_allowed(ip) == true;
+    ip[0] = 252;
+    assert px_v6_allowed(ip) == false;
+    ip[0] = 253;
+    assert px_v6_allowed(ip) == false;
+    ip[0] = 254;
+    ip[1] = 0;
+    assert px_v6_allowed(ip) == true;
+    // fe80::/10
+    ip[1] = 127;
+    assert px_v6_allowed(ip) == true;
+    ip[1] = 128;
+    assert px_v6_allowed(ip) == false;
+    ip[1] = 191;
+    assert px_v6_allowed(ip) == false;
+    ip[1] = 192;
+    assert px_v6_allowed(ip) == true;
+    // ff00::/8
+    ip[0] = 255;
+    ip[1] = 0;
+    assert px_v6_allowed(ip) == false;
+    ip[1] = 2;
+    assert px_v6_allowed(ip) == false;
+    // A public address: 2607:6bc0::10
+    ip[0] = 38;
+    ip[1] = 7;
+    ip[2] = 107;
+    ip[3] = 192;
+    ip[15] = 16;
+    assert px_v6_allowed(ip) == true;
+}
+
+test px_v6_mapped {
+    var ip: [16]u8 = [0; 16];
+    ip[10] = 255;
+    ip[11] = 255;
+    // ::ffff:0.0.0.0
+    assert px_v6_allowed(ip) == false;
+    // ::ffff:127.0.0.1
+    ip[12] = 127;
+    ip[15] = 1;
+    assert px_v6_allowed(ip) == false;
+    // ::ffff:10.0.0.1
+    ip[12] = 10;
+    assert px_v6_allowed(ip) == false;
+    // ::ffff:100.64.0.1 and ::ffff:100.128.0.1
+    ip[12] = 100;
+    ip[13] = 64;
+    assert px_v6_allowed(ip) == false;
+    ip[13] = 128;
+    assert px_v6_allowed(ip) == true;
+    // ::ffff:160.79.104.10
+    ip[12] = 160;
+    ip[13] = 79;
+    ip[14] = 104;
+    ip[15] = 10;
+    assert px_v6_allowed(ip) == true;
+    // Not mapped: ::fffe:a00:1 is an ordinary IPv6 address.
+    ip[11] = 254;
+    ip[12] = 10;
+    assert px_v6_allowed(ip) == true;
+    // Not mapped: a non-zero byte before ffff.
+    ip[11] = 255;
+    ip[9] = 1;
+    assert px_v6_allowed(ip) == true;
+}

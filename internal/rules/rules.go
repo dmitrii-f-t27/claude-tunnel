@@ -1,0 +1,329 @@
+// Package rules holds the decisions of Claude Tunnel, written in t27.
+//
+// The decisions live in specs/*.t27. scripts/gen-rules.sh compiles each
+// spec to C with t27c into a header in this directory; the headers are
+// committed, so a build needs only Go and a C compiler. This file is the
+// only cgo file of the package and has no //export, so the function bodies
+// in the headers are compiled once. No other package uses C.
+//
+// The rules return codes and booleans; the callers keep the I/O and map
+// the codes to their texts.
+package rules
+
+/*
+// t27c writes every condition in double parentheses: if ((a == b)).
+#pragma clang diagnostic ignored "-Wparentheses-equality"
+#include "proxy_rules.h"
+#include "pac_rules.h"
+#include "client_rules.h"
+#include "server_rules.h"
+*/
+import "C"
+
+import "net/netip"
+
+// ---------------------------------------------------------------- proxy
+
+// Ports of the server proxy.
+const (
+	// ServerListenPort is the tailnet port of the server proxy.
+	ServerListenPort int = C.PX_LISTEN_PORT
+	// TLSPort is the only port a CONNECT may ask for.
+	TLSPort int = C.PX_PORT_TLS
+)
+
+// Proxy verdicts: ProxyGo to go on, else the HTTP status to reply.
+const (
+	ProxyGo               int = C.PX_GO
+	ProxyBadRequest       int = C.PX_BAD_REQUEST
+	ProxyForbidden        int = C.PX_FORBIDDEN
+	ProxyMethodNotAllowed int = C.PX_METHOD_NOT_ALLOWED
+	ProxyBadGateway       int = C.PX_BAD_GATEWAY
+)
+
+// ProxyRequest is the verdict on a request line. port is the port parsed
+// strictly (0 when it is not a canonical decimal port).
+func ProxyRequest(isConnect, hostOK bool, port uint32) int {
+	return int(C.px_request(C.bool(isConnect), C.bool(hostOK), C.uint32_t(port)))
+}
+
+// ProxyAfterResolve is the verdict after name resolution; allowed is the
+// number of resolved addresses that may be dialed.
+func ProxyAfterResolve(resolved bool, allowed int) int {
+	if allowed < 0 {
+		allowed = 0
+	}
+	return int(C.px_after_resolve(C.bool(resolved), C.uint32_t(allowed)))
+}
+
+// ProxyAfterDial is the verdict after dialing the allowed addresses.
+func ProxyAfterDial(connected bool) int {
+	return int(C.px_after_dial(C.bool(connected)))
+}
+
+// AddrAllowed reports whether a resolved address may be dialed. An invalid
+// address is never allowed.
+func AddrAllowed(a netip.Addr) bool {
+	if !a.IsValid() {
+		return false
+	}
+	if a.Is4() {
+		b := a.As4()
+		return bool(C.px_v4_allowed(C.uint8_t(b[0]), C.uint8_t(b[1]), C.uint8_t(b[2]), C.uint8_t(b[3])))
+	}
+	b := a.As16()
+	var ip [16]C.uint8_t
+	for i, v := range b {
+		ip[i] = C.uint8_t(v)
+	}
+	return bool(C.px_v6_allowed(&ip[0]))
+}
+
+// ---------------------------------------------------------------- PAC
+
+// PACHostMax is the longest host PACHostMatches reads, in bytes.
+const PACHostMax int = C.PAC_HOST_MAX
+
+// PACDomains returns the Claude domains, in order. Each also covers its
+// subdomains.
+func PACDomains() []string {
+	n := int(C.pac_domain_count())
+	out := make([]string, 0, n)
+	for d := 0; d < n; d++ {
+		l := int(C.pac_domain_len(C.uint32_t(d)))
+		b := make([]byte, l)
+		for i := range b {
+			b[i] = byte(C.pac_domain_byte(C.uint32_t(d), C.uint32_t(i)))
+		}
+		out = append(out, string(b))
+	}
+	return out
+}
+
+// PACHostMatches reports whether host is a Claude host: after one trailing
+// dot is dropped and A-Z is lowered, equal to a domain or ending in "." +
+// domain. A host longer than PACHostMax is not.
+func PACHostMatches(host string) bool {
+	if len(host) > PACHostMax {
+		return false
+	}
+	var buf [C.PAC_HOST_MAX]C.uint8_t
+	for i := 0; i < len(host); i++ {
+		buf[i] = C.uint8_t(host[i])
+	}
+	return bool(C.pac_host_matches(&buf[0], C.uint32_t(len(host))))
+}
+
+// ---------------------------------------------------------------- client
+
+// Client local ports, exit codes and the check cadence.
+const (
+	ClientProxyPort int = C.CL_PROXY_PORT
+	ClientPACPort   int = C.CL_PAC_PORT
+
+	ExitOK            int = C.CL_EXIT_OK
+	ExitFail          int = C.CL_EXIT_FAIL
+	ExitForbiddenHost int = C.CL_EXIT_FORBIDDEN_HOST
+	ExitTranslocated  int = C.CL_EXIT_TRANSLOCATED
+
+	// WatchEvery is how many 5 s ticks pass between full checks.
+	WatchEvery int = C.CL_WATCH_EVERY
+)
+
+// -mode flag codes.
+const (
+	ModeFlagNone   int = C.CL_MODE_FLAG_NONE
+	ModeFlagServer int = C.CL_MODE_FLAG_SERVER
+	ModeFlagClient int = C.CL_MODE_FLAG_CLIENT
+)
+
+// Server address sources.
+const (
+	AddrFromFlag int = C.CL_ADDR_FLAG
+	AddrFromFile int = C.CL_ADDR_FILE
+	AddrDefault  int = C.CL_ADDR_DEFAULT
+)
+
+// PAC state of one network service.
+const (
+	PACStateNone  int = C.CL_PAC_NONE
+	PACStateOurs  int = C.CL_PAC_OURS
+	PACStateOther int = C.CL_PAC_OTHER
+)
+
+// Client menu line codes and alert bits.
+const (
+	DirectOpen      int = C.CL_DIRECT_OPEN
+	DirectClosed    int = C.CL_DIRECT_CLOSED
+	DirectUnchecked int = C.CL_DIRECT_UNCHECKED
+
+	SitesNo        int = C.CL_SITES_NO
+	SitesYes       int = C.CL_SITES_YES
+	SitesUnchecked int = C.CL_SITES_UNCHECKED
+
+	AlertRebuild      int = C.CL_ALERT_REBUILD
+	AlertNoProtection int = C.CL_ALERT_NO_PROTECTION
+)
+
+// ClientMayStart is the host-guard decision.
+func ClientMayStart(listExists, idError, listed bool) bool {
+	return bool(C.cl_may_start(C.bool(listExists), C.bool(idError), C.bool(listed)))
+}
+
+// ClientGate is the start gate: ExitOK to go on, else the exit code.
+func ClientGate(mayStart, translocated bool) int {
+	return int(C.cl_gate(C.bool(mayStart), C.bool(translocated)))
+}
+
+// ClientShouldApply reports whether client system changes are allowed.
+func ClientShouldApply(noSystemFlag, envSet, serverDirExists bool) bool {
+	return bool(C.cl_should_apply(C.bool(noSystemFlag), C.bool(envSet), C.bool(serverDirExists)))
+}
+
+// ClientSystemAllowed is ClientShouldApply and not translocated.
+func ClientSystemAllowed(noSystemFlag, envSet, serverDirExists, translocated bool) bool {
+	return bool(C.cl_system_allowed(C.bool(noSystemFlag), C.bool(envSet), C.bool(serverDirExists), C.bool(translocated)))
+}
+
+// ClientModeIsServer applies the -mode flag code over the executable name.
+func ClientModeIsServer(flag int, exeIsServer bool) bool {
+	return bool(C.cl_mode_is_server(C.uint32_t(flag), C.bool(exeIsServer)))
+}
+
+// ClientAddrSource picks where the server address comes from.
+func ClientAddrSource(flagSet, fileHasText bool) int {
+	return int(C.cl_addr_source(C.bool(flagSet), C.bool(fileHasText)))
+}
+
+// ClientPACState is the PAC state of one service.
+func ClientPACState(enabled, urlIsOurs, urlEmpty bool) int {
+	return int(C.cl_pac_state(C.bool(enabled), C.bool(urlIsOurs), C.bool(urlEmpty)))
+}
+
+// ClientAllOurs reports whether there is at least one service and all use
+// our PAC URL.
+func ClientAllOurs(total, ours int) bool {
+	return bool(C.cl_all_ours(C.uint32_t(total), C.uint32_t(ours)))
+}
+
+// ClientTitleOK reports whether the client title is OK.
+func ClientTitleOK(tunnelOK, v4Blocked, v6Blocked bool) bool {
+	return bool(C.cl_title_ok(C.bool(tunnelOK), C.bool(v4Blocked), C.bool(v6Blocked)))
+}
+
+// ClientDirect is the direct-access line code.
+func ClientDirect(tunnelOK, v4Blocked, v6Blocked bool) int {
+	return int(C.cl_direct(C.bool(tunnelOK), C.bool(v4Blocked), C.bool(v6Blocked)))
+}
+
+// ClientSites is the Claude sites line code.
+func ClientSites(checked, allOurs bool) int {
+	return int(C.cl_sites(C.bool(checked), C.bool(allOurs)))
+}
+
+// ClientServerOnline reports whether the home server is shown online.
+func ClientServerOnline(found, online bool) bool {
+	return bool(C.cl_server_online(C.bool(found), C.bool(online)))
+}
+
+// ClientAlerts returns the alert bits.
+func ClientAlerts(needsLogin, seeded, protectionMissing bool) int {
+	return int(C.cl_alerts(C.bool(needsLogin), C.bool(seeded), C.bool(protectionMissing)))
+}
+
+// ClientShowLogin reports whether the login link is offered.
+func ClientShowLogin(needsLogin, seeded bool) bool {
+	return bool(C.cl_show_login(C.bool(needsLogin), C.bool(seeded)))
+}
+
+// ClientWatchChecks reports whether watch tick runs the full check.
+func ClientWatchChecks(stateChanged bool, tick uint32) bool {
+	return bool(C.cl_watch_checks(C.bool(stateChanged), C.uint32_t(tick)))
+}
+
+// ClientAutoApply reports whether the system changes are applied on start.
+func ClientAutoApply(allowed, installed bool) bool {
+	return bool(C.cl_auto_apply(C.bool(allowed), C.bool(installed)))
+}
+
+// ClientDisableQuits reports whether "Выключить" ends the program.
+func ClientDisableQuits(allowed, undoOK bool) bool {
+	return bool(C.cl_disable_quits(C.bool(allowed), C.bool(undoOK)))
+}
+
+// ---------------------------------------------------------------- server
+
+// Server modes and menu actions.
+const (
+	ModeOn  uint32 = C.SV_MODE_ON
+	ModeOff uint32 = C.SV_MODE_OFF
+
+	ActDisable uint32 = C.SV_ACT_DISABLE
+	ActEnable  uint32 = C.SV_ACT_ENABLE
+	ActQuit    uint32 = C.SV_ACT_QUIT
+)
+
+// Tailnet state codes, the off status, and the server title codes.
+const (
+	TSOther            uint32 = C.SV_TS_OTHER
+	TSRunning          uint32 = C.SV_TS_RUNNING
+	TSNeedsLogin       uint32 = C.SV_TS_NEEDS_LOGIN
+	TSNeedsMachineAuth uint32 = C.SV_TS_NEEDS_MACHINE_AUTH
+	TSStarting         uint32 = C.SV_TS_STARTING
+	TSStopped          uint32 = C.SV_TS_STOPPED
+	StatusOff          uint32 = C.SV_ST_OFF
+
+	TitleNo  uint32 = C.SV_TITLE_NO
+	TitleOK  uint32 = C.SV_TITLE_OK
+	TitleOff uint32 = C.SV_TITLE_OFF
+)
+
+// ServerNextMode is the mode after a menu action.
+func ServerNextMode(mode, action uint32) uint32 {
+	return uint32(C.sv_next_mode(C.uint32_t(mode), C.uint32_t(action)))
+}
+
+// ServerAccepts reports whether the proxy serves in mode.
+func ServerAccepts(mode uint32) bool {
+	return bool(C.sv_accepts(C.uint32_t(mode)))
+}
+
+// ServerShowDisable reports whether "Выключить" is shown in mode.
+func ServerShowDisable(mode uint32) bool {
+	return bool(C.sv_show_disable(C.uint32_t(mode)))
+}
+
+// ServerShowEnable reports whether "Включить" is shown in mode.
+func ServerShowEnable(mode uint32) bool {
+	return bool(C.sv_show_enable(C.uint32_t(mode)))
+}
+
+// ServerExits reports whether an action ends the program.
+func ServerExits(action uint32) bool {
+	return bool(C.sv_exits(C.uint32_t(action)))
+}
+
+// ServerTitle is the server title code.
+func ServerTitle(mode, ts uint32) uint32 {
+	return uint32(C.sv_title(C.uint32_t(mode), C.uint32_t(ts)))
+}
+
+// ServerStatus is the server status code: StatusOff, or the tailnet state.
+func ServerStatus(mode, ts uint32) uint32 {
+	return uint32(C.sv_status(C.uint32_t(mode), C.uint32_t(ts)))
+}
+
+// ServerShowLogin reports whether the server offers the login link.
+func ServerShowLogin(mode, ts uint32) bool {
+	return bool(C.sv_show_login(C.uint32_t(mode), C.uint32_t(ts)))
+}
+
+// ServerWritesAgent reports whether the server writes its launchd job.
+func ServerWritesAgent(inBundle, noSystem bool) bool {
+	return bool(C.sv_writes_agent(C.bool(inBundle), C.bool(noSystem)))
+}
+
+// ServerQuitUnloadsAgent reports whether "Выход" unloads the launchd job.
+func ServerQuitUnloadsAgent(inBundle, noSystem bool) bool {
+	return bool(C.sv_quit_unloads_agent(C.bool(inBundle), C.bool(noSystem)))
+}
