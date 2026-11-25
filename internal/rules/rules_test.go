@@ -201,6 +201,11 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ClientWatchChecks", ClientWatchChecks(true, 1) && !ClientWatchChecks(false, 1) && ClientWatchChecks(false, 12))
 	check("ClientAutoApply", ClientAutoApply(true, false) && !ClientAutoApply(true, true))
 	check("ClientDisableQuits", ClientDisableQuits(false, false) && !ClientDisableQuits(true, false) && ClientDisableQuits(true, true))
+	check("ClientBadPlace", ClientBadPlace(true, false, false) && ClientBadPlace(false, true, true) &&
+		!ClientBadPlace(false, true, false) && !ClientBadPlace(false, false, true))
+	check("ClientDialPeer", ClientDialPeer(AddrDefault, true) && !ClientDialPeer(AddrDefault, false) &&
+		!ClientDialPeer(AddrFromFlag, true) && !ClientDialPeer(AddrFromFile, true))
+	check("ClientPrefers", ClientPrefers(true, false) && !ClientPrefers(true, true) && !ClientPrefers(false, false))
 
 	// Server.
 	check("ServerNextMode", ServerNextMode(ModeOn, ActDisable) == ModeOff && ServerNextMode(ModeOff, ActEnable) == ModeOn &&
@@ -211,10 +216,30 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ServerExits", ServerExits(ActQuit) && !ServerExits(ActDisable) && !ServerExits(ActEnable))
 	check("ServerTitle", ServerTitle(ModeOn, TSRunning) == TitleOK && ServerTitle(ModeOn, TSNeedsLogin) == TitleNo &&
 		ServerTitle(ModeOff, TSRunning) == TitleOff)
+	check("ServerActiveGraceSec", ServerActiveGraceSec == 75)
+	check("ServerProxyActive", ServerProxyActive(1, false, 100) && !ServerProxyActive(0, false, 0) &&
+		ServerProxyActive(0, true, 74) && !ServerProxyActive(0, true, 75))
+	check("ServerIcon", ServerIcon(ModeOn, TSRunning, false) == IconIdle &&
+		ServerIcon(ModeOn, TSRunning, true) == IconActive &&
+		ServerIcon(ModeOff, TSRunning, true) == IconNone &&
+		ServerIcon(ModeOn, TSNeedsLogin, true) == IconNone)
 	check("ServerStatus", ServerStatus(ModeOn, TSStarting) == TSStarting && ServerStatus(ModeOff, TSRunning) == StatusOff)
 	check("ServerShowLogin", ServerShowLogin(ModeOn, TSNeedsLogin) && !ServerShowLogin(ModeOff, TSNeedsLogin))
 	check("ServerWritesAgent", ServerWritesAgent(true, false) && !ServerWritesAgent(true, true) && !ServerWritesAgent(false, false))
 	check("ServerQuitUnloadsAgent", ServerQuitUnloadsAgent(true, false) && !ServerQuitUnloadsAgent(false, false))
+	check("ServerBadPlace", ServerBadPlace(true, false) && ServerBadPlace(false, true) && !ServerBadPlace(false, false))
+	check("ServerStartPlan", ServerStartPlan(true, true, false, false, false) == StartServe &&
+		ServerStartPlan(false, true, false, false, false) == StartHandover &&
+		ServerStartPlan(false, true, false, false, true) == StartRefusePlace &&
+		ServerStartPlan(false, false, false, false, false) == StartServe &&
+		ServerStartPlan(false, true, false, true, false) == StartServe)
+	check("ServerBusyIsNotice", ServerBusyIsNotice(StartHandover) && !ServerBusyIsNotice(StartServe) &&
+		!ServerBusyIsNotice(StartRefusePlace))
+	check("ServerHandoverStep", ServerHandoverStep(true, true) == HandoverServe && ServerHandoverStep(false, true) == HandoverServe &&
+		ServerHandoverStep(true, false) == HandoverBootoutThenBootstrap && ServerHandoverStep(false, false) == HandoverBootstrap)
+	check("ServerHandoverDone", ServerHandoverDone(true, true) && !ServerHandoverDone(true, false) && !ServerHandoverDone(false, true))
+	check("start and hand-over codes", StartServe == 0 && StartHandover == 1 && StartRefusePlace == 2 &&
+		HandoverServe == 0 && HandoverBootstrap == 1 && HandoverBootoutThenBootstrap == 2)
 	check("state codes", TSOther == 0 && TSRunning == 1 && TSNeedsLogin == 2 && TSNeedsMachineAuth == 3 &&
 		TSStarting == 4 && TSStopped == 5 && StatusOff == 100)
 }

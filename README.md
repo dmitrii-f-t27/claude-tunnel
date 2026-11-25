@@ -38,8 +38,8 @@ The decisions of the app are written in t27 specs in `specs/`:
 |---|---|
 | `proxy_rules.t27` | CONNECT verdicts (method, host, port 443, after resolve, after dial) and the address classes: which IPv4 and IPv6 addresses may be dialed; the listen port 8443 |
 | `pac_rules.t27` | the Claude domain list the PAC file is built from; a reference host rule that the tests use |
-| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does; the local ports 17890 and 17891 |
-| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded |
+| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first); the local ports 17890 and 17891 |
+| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done |
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
 `internal/rules/<spec>.h` and `internal/rules/SPECS.sha256`, and runs every spec's own
@@ -52,7 +52,7 @@ What stays in Go:
 - I/O and its ordering: tsnet, sockets, HTTP, the accept-retry backoff.
 - Text parsing and building: `networksetup`, `ioreg`, plists, shell scripts, the report and
   its redaction, JSON settings.
-- Peer lookup (`findServer`).
+- Peer lookup (`findServer`, `defaultServerPeer`) and the launchctl calls of the hand-over.
 - The Russian texts of the menus and dialogs.
 - The PAC JavaScript text, with its host rule, built from the t27 domain list.
 - The address strings with the port numbers (`internal/config`): the program listens and
@@ -83,8 +83,18 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.3.0 bash scripts/build.sh
+VERSION=0.5.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
+```
+
+The disk image with both programs (`build/Claude-Tunnel-<version>.dmg`) comes only from an
+unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh` refuses a
+bundle that holds a node state, a server address or a host list.
+
+```
+NO_SEED=1 VERSION=0.5.0 bash scripts/build.sh
+bash scripts/make-dmg.sh
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.5.0.dmg
 ```
 
 The client is universal (arm64 and x86_64), the server arm64; both are signed ad hoc.
@@ -100,7 +110,12 @@ Client (`Claude: OK` / `Claude: НЕТ`):
 - «Выключить» — restore the system settings and quit.
 - «Выход» — quit; the protection stays, so Claude does not work without the tunnel.
 
-Server (`CTS ✓` / `CTS ✗` / `CTS выкл`):
+Server (`CTS` with checkmark icon / `CTS ✗` / `CTS выкл`). The checkmark icon lights up green
+on active tunnel traffic (and stays green for 75 s after the last activity), and the menu
+shows active connections, traffic totals, target hosts, and connected tailnet clients. Opening
+the program (Finder, an alias, `open`) hands it to launchd: it writes its LaunchAgent for its
+current path, loads it and exits, and the launchd job serves. Opened again while it runs, it
+only shows a notice. It refuses to run from the mounted image or a translocated path.
 
 - «Выключить» — stop serving: open connections are closed and new ones refused; the node
   and the icon stay. «Включить» serves again; a restart of the program also does.
@@ -114,6 +129,7 @@ Claude Tunnel пускает трафик Claude с ноутбука через 
 PAC-файл не даёт Claude прямого пути, а pf закрывает прямой доступ к адресам Anthropic.
 Решения программы написаны на t27 (`specs/`), Go отвечает за ввод-вывод и тексты.
 Как установить клиент — `packaging/INSTALL-ru.txt`, как работает сервер — `packaging/SERVER-ru.txt`.
+Обе программы есть и в одном образе `.dmg` без ключей: каждая входит в Tailscale из своего меню (`packaging/DMG-ru.txt`).
 Сборка клиента с ключом узла — это пароль: никогда её не публикуйте.
 
 ## License

@@ -8,6 +8,10 @@
 #   Claude-Tunnel.zip          the dist folder, for delivery
 # A seeded client bundle and the zip hold a node key: never commit them
 # and never share them.
+# NO_SEED=1 skips every file of build/seed/ (node state, server-addr,
+# forbidden-hosts): an unseeded build, the input of scripts/make-dmg.sh,
+# which makes build/Claude-Tunnel-<version>.dmg with both apps.
+# VERSION must equal CFBundleShortVersionString of both packaging plists.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -21,7 +25,8 @@ CLIENT="$BUILD/Claude Tunnel.app"
 SERVER="$BUILD/Claude Tunnel Server.app"
 DIST="$BUILD/dist/Claude Tunnel"
 ZIP="$BUILD/Claude-Tunnel.zip"
-VERSION="${VERSION:-0.3.0}"
+VERSION="${VERSION:-0.5.0}"
+NO_SEED="${NO_SEED:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
 
 die() {
@@ -30,6 +35,11 @@ die() {
 }
 
 cd "$ROOT"
+for plist in Info-client.plist Info-server.plist; do
+	v="$(plutil -extract CFBundleShortVersionString raw -o - "$ROOT/packaging/$plist")" ||
+		die "cannot read CFBundleShortVersionString of packaging/$plist"
+	[ "$v" = "$VERSION" ] || die "VERSION is $VERSION, but packaging/$plist says $v"
+done
 mkdir -p "$BUILD"
 
 # cgo objects take the build machine's macOS as their minimum unless told.
@@ -51,7 +61,9 @@ ids() {
 }
 
 seeded=no
-if [ -f "$SEED/tailscaled.state" ]; then
+if [ "$NO_SEED" = 1 ]; then
+	echo "seed: skipped (NO_SEED=1)"
+elif [ -f "$SEED/tailscaled.state" ]; then
 	# The seed is a node key: never ship it without the host guard list.
 	fh="$SEED/forbidden-hosts"
 	[ -f "$fh" ] || die "refusing to add the seed: build/seed/forbidden-hosts is missing"
@@ -78,17 +90,19 @@ assemble "$SERVER" "$ARM" claude-tunnel-server Info-server.plist
 cp "$ROOT/packaging/SERVER-ru.txt" "$BUILD/СЕРВЕР.txt"
 
 RES="$CLIENT/Contents/Resources"
-if [ "$seeded" = yes ]; then
-	mkdir -p "$RES/seed"
-	install -m 600 "$SEED/tailscaled.state" "$RES/seed/tailscaled.state"
-fi
-if [ -f "$SEED/forbidden-hosts" ]; then
-	install -m 644 "$SEED/forbidden-hosts" "$RES/forbidden-hosts"
-	echo "    forbidden-hosts: $(ids "$SEED/forbidden-hosts" | wc -l | tr -d ' ') IDs"
-fi
-if [ -f "$SEED/server-addr" ]; then
-	install -m 644 "$SEED/server-addr" "$RES/server-addr"
-	echo "    server-addr: $(cat "$RES/server-addr")"
+if [ "$NO_SEED" != 1 ]; then
+	if [ "$seeded" = yes ]; then
+		mkdir -p "$RES/seed"
+		install -m 600 "$SEED/tailscaled.state" "$RES/seed/tailscaled.state"
+	fi
+	if [ -f "$SEED/forbidden-hosts" ]; then
+		install -m 644 "$SEED/forbidden-hosts" "$RES/forbidden-hosts"
+		echo "    forbidden-hosts: $(ids "$SEED/forbidden-hosts" | wc -l | tr -d ' ') IDs"
+	fi
+	if [ -f "$SEED/server-addr" ]; then
+		install -m 644 "$SEED/server-addr" "$RES/server-addr"
+		echo "    server-addr: $(cat "$RES/server-addr")"
+	fi
 fi
 
 echo "==> codesign (ad-hoc)"
@@ -148,6 +162,8 @@ echo "    $ZIP ($(du -h "$ZIP" | cut -f1))"
 echo
 if [ "$seeded" = yes ]; then
 	echo "Client bundle: seeded (Contents/Resources/seed/tailscaled.state)"
+elif [ "$NO_SEED" = 1 ]; then
+	echo "Client bundle: not seeded, no server-addr, no forbidden-hosts (NO_SEED=1)"
 else
 	echo "Client bundle: not seeded (no build/seed/tailscaled.state)"
 fi

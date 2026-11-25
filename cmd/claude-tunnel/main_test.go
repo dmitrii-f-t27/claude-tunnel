@@ -9,12 +9,15 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
 	"claude-tunnel/internal/status"
 	"claude-tunnel/internal/tsn"
+	"claude-tunnel/internal/ui"
 )
 
 func TestModeFromExe(t *testing.T) {
@@ -88,17 +91,17 @@ func TestSystemAllowed(t *testing.T) {
 
 func TestPickServerAddr(t *testing.T) {
 	res := t.TempDir()
-	if got := pickServerAddr(options{}, res); got != config.DefaultServerAddr {
-		t.Errorf("default: %q", got)
+	if got, src := pickServerAddr(options{}, res); got != config.DefaultServerAddr || src != rules.AddrDefault {
+		t.Errorf("default: %q source %d", got, src)
 	}
 	if err := os.WriteFile(filepath.Join(res, "server-addr"), []byte("100.101.102.103:8443\n"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got := pickServerAddr(options{}, res); got != "100.101.102.103:8443" {
-		t.Errorf("file: %q", got)
+	if got, src := pickServerAddr(options{}, res); got != "100.101.102.103:8443" || src != rules.AddrFromFile {
+		t.Errorf("file: %q source %d", got, src)
 	}
-	if got := pickServerAddr(options{serverAddr: "x:1", serverAddrSet: true}, res); got != "x:1" {
-		t.Errorf("flag: %q", got)
+	if got, src := pickServerAddr(options{serverAddr: "x:1", serverAddrSet: true}, res); got != "x:1" || src != rules.AddrFromFlag {
+		t.Errorf("flag: %q source %d", got, src)
 	}
 }
 
@@ -447,6 +450,7 @@ func TestMenuSpecs(t *testing.T) {
 // fakeHandle records what a menu shows.
 type fakeHandle struct {
 	mu      sync.Mutex
+	icon    ui.Icon
 	title   string
 	lines   map[int]string
 	login   string
@@ -457,7 +461,8 @@ func newFakeHandle() *fakeHandle {
 	return &fakeHandle{lines: map[int]string{}, visible: map[int]bool{srvActDisable: true, srvActEnable: false, srvActQuit: true}}
 }
 
-func (f *fakeHandle) SetTitle(text string) { f.mu.Lock(); f.title = text; f.mu.Unlock() }
+func (f *fakeHandle) SetIcon(icon ui.Icon)   { f.mu.Lock(); f.icon = icon; f.mu.Unlock() }
+func (f *fakeHandle) SetTitle(text string)   { f.mu.Lock(); f.title = text; f.mu.Unlock() }
 func (f *fakeHandle) SetLine(i int, text string) {
 	f.mu.Lock()
 	f.lines[i] = text
@@ -470,10 +475,10 @@ func (f *fakeHandle) SetActionVisible(i int, v bool) {
 	f.mu.Unlock()
 }
 
-func (f *fakeHandle) snapshot() (title string, line0 string, disable, enable bool) {
+func (f *fakeHandle) snapshot() (icon ui.Icon, title string, line0 string, disable, enable bool) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	return f.title, f.lines[0], f.visible[srvActDisable], f.visible[srvActEnable]
+	return f.icon, f.title, f.lines[0], f.visible[srvActDisable], f.visible[srvActEnable]
 }
 
 func TestServerView(t *testing.T) {
@@ -482,29 +487,32 @@ func TestServerView(t *testing.T) {
 		mode         uint32
 		state        string
 		err          error
+		icon         ui.Icon
 		title, line0 string
 		login        bool
 	}{
-		{rules.ModeOn, "Running", nil, "CTS ✓", "Статус: подключён", false},
-		{rules.ModeOn, "NeedsLogin", nil, "CTS ✗", "Статус: нужен вход", true},
-		{rules.ModeOn, "NeedsMachineAuth", nil, "CTS ✗", "Статус: ждёт одобрения в консоли", false},
-		{rules.ModeOn, "Starting", nil, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "NoState", nil, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "", nil, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "Stopped", nil, "CTS ✗", "Статус: остановлен", false},
-		{rules.ModeOn, "InUseOtherUser", nil, "CTS ✗", "Статус: InUseOtherUser", false},
-		{rules.ModeOn, "Running", boom, "CTS ✗", "Статус: ошибка: boom", false},
-		{rules.ModeOn, "NeedsLogin", boom, "CTS ✗", "Статус: ошибка: boom", false},
-		{rules.ModeOff, "Running", nil, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "NeedsLogin", nil, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "Stopped", nil, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "Running", boom, "CTS выкл", "Статус: выключен", false},
+		{rules.ModeOn, "Running", nil, ui.IconCheckTemplate, "CTS", "Статус: подключён", false},
+		{rules.ModeOn, "NeedsLogin", nil, ui.IconNone, "CTS ✗", "Статус: нужен вход", true},
+		{rules.ModeOn, "NeedsMachineAuth", nil, ui.IconNone, "CTS ✗", "Статус: ждёт одобрения в консоли", false},
+		{rules.ModeOn, "Starting", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
+		{rules.ModeOn, "NoState", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
+		{rules.ModeOn, "", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
+		{rules.ModeOn, "Stopped", nil, ui.IconNone, "CTS ✗", "Статус: остановлен", false},
+		{rules.ModeOn, "InUseOtherUser", nil, ui.IconNone, "CTS ✗", "Статус: InUseOtherUser", false},
+		{rules.ModeOn, "Running", boom, ui.IconNone, "CTS ✗", "Статус: ошибка: boom", false},
+		{rules.ModeOn, "NeedsLogin", boom, ui.IconNone, "CTS ✗", "Статус: ошибка: boom", false},
+		{rules.ModeOff, "Running", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
+		{rules.ModeOff, "NeedsLogin", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
+		{rules.ModeOff, "Stopped", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
+		{rules.ModeOff, "Running", boom, ui.IconNone, "CTS выкл", "Статус: выключен", false},
 	}
 	for _, c := range cases {
-		title, line0, line1, login := serverView(c.mode, c.state, "100.64.0.1", c.err)
-		if title != c.title || line0 != c.line0 || line1 != "Адрес в tailnet: 100.64.0.1" || login != c.login {
-			t.Errorf("serverView(%d, %q, %v) = %q %q %q %v, want %q %q %v", c.mode, c.state, c.err,
-				title, line0, line1, login, c.title, c.line0, c.login)
+		v := serverView(serverState{Mode: c.mode, State: c.state, IPs: "100.64.0.1", Err: c.err})
+		if v.Icon != c.icon || v.Title != c.title || v.Lines[srvLineStatus] != c.line0 ||
+			v.Lines[srvLineAddr] != "Адрес в tailnet: 100.64.0.1" || v.LoginVisible != c.login {
+			t.Errorf("serverView(%d, %q, %v) = icon=%v %q %q %q %v, want icon=%v %q %q %v",
+				c.mode, c.state, c.err, v.Icon, v.Title, v.Lines[srvLineStatus], v.Lines[srvLineAddr], v.LoginVisible,
+				c.icon, c.title, c.line0, c.login)
 		}
 	}
 	for state, code := range map[string]uint32{"Running": rules.TSRunning, "NeedsLogin": rules.TSNeedsLogin,
@@ -513,6 +521,199 @@ func TestServerView(t *testing.T) {
 		if got := tsStateCode(state); got != code {
 			t.Errorf("tsStateCode(%q) = %d, want %d", state, got, code)
 		}
+	}
+}
+
+func TestServerViewActivityAndGrace(t *testing.T) {
+	now := time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)
+
+	// Active open connections -> green icon + active tunnel line.
+	v := serverView(serverState{
+		Mode:  rules.ModeOn,
+		State: "Running",
+		IPs:   "100.64.0.1",
+		Now:   now,
+		Stats: proxy.Stats{
+			ActiveConns:  2,
+			TotalConns:   5,
+			BytesUp:      1229, // 1.2 КБ
+			BytesDown:    2048, // 2.0 КБ
+			LastActivity: now.Add(-10 * time.Second),
+		},
+	})
+	if v.Icon != ui.IconCheckGreen || v.Title != "CTS" {
+		t.Fatalf("active open: icon=%v title=%q", v.Icon, v.Title)
+	}
+	if want := "Туннель: активен (2 соед., всего 5, ↑1.2 КБ ↓2.0 КБ)"; v.Lines[srvLineTunnel] != want {
+		t.Fatalf("active open tunnel = %q, want %q", v.Lines[srvLineTunnel], want)
+	}
+
+	// Grace boundary: 74s -> green icon; 75s -> template icon.
+	st74 := proxy.Stats{
+		ActiveConns:  0,
+		TotalConns:   5,
+		BytesUp:      512,
+		BytesDown:    1024,
+		LastActivity: now.Add(-74 * time.Second),
+	}
+	v74 := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st74})
+	if v74.Icon != ui.IconCheckGreen {
+		t.Fatalf("74s grace: icon=%v, want IconCheckGreen", v74.Icon)
+	}
+	if want := "Туннель: активен (всего 5, ↑512 Б ↓1.0 КБ, посл. 14:28:46)"; v74.Lines[srvLineTunnel] != want {
+		t.Fatalf("74s tunnel = %q, want %q", v74.Lines[srvLineTunnel], want)
+	}
+
+	st75 := st74
+	st75.LastActivity = now.Add(-75 * time.Second)
+	v75 := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st75})
+	if v75.Icon != ui.IconCheckTemplate {
+		t.Fatalf("75s grace expired: icon=%v, want IconCheckTemplate", v75.Icon)
+	}
+	if want := "Туннель: ожидание (всего 5, ↑512 Б ↓1.0 КБ, посл. 14:28:45)"; v75.Lines[srvLineTunnel] != want {
+		t.Fatalf("75s tunnel = %q, want %q", v75.Lines[srvLineTunnel], want)
+	}
+
+	// ModeOff or tailnet error clears icon even with active stats.
+	vOff := serverView(serverState{Mode: rules.ModeOff, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st74})
+	if vOff.Icon != ui.IconNone {
+		t.Fatalf("ModeOff icon=%v, want IconNone", vOff.Icon)
+	}
+	if want := "Туннель: остановлен (всего 5, ↑512 Б ↓1.0 КБ)"; vOff.Lines[srvLineTunnel] != want {
+		t.Fatalf("ModeOff tunnel = %q, want %q", vOff.Lines[srvLineTunnel], want)
+	}
+	vOffZero := serverView(serverState{Mode: rules.ModeOff, State: "Running", IPs: "100.64.0.1", Now: now})
+	if vOffZero.Lines[srvLineTunnel] != "Туннель: остановлен" {
+		t.Fatalf("ModeOff zero tunnel = %q", vOffZero.Lines[srvLineTunnel])
+	}
+	vErr := serverView(serverState{Mode: rules.ModeOn, State: "Running", Err: errors.New("down"), IPs: "100.64.0.1", Now: now, Stats: st74})
+	if vErr.Icon != ui.IconNone {
+		t.Fatalf("tailnet error icon=%v, want IconNone", vErr.Icon)
+	}
+}
+
+func TestFormatBytesAndTargets(t *testing.T) {
+	cases := map[int64]string{
+		0:                              "0 Б",
+		512:                            "512 Б",
+		1229:                           "1.2 КБ",
+		13002342:                       "12.4 МБ",
+		int64(1.5 * 1024 * 1024 * 1024): "1.5 ГБ",
+	}
+	for n, want := range cases {
+		if got := formatBytes(n); got != want {
+			t.Errorf("formatBytes(%d) = %q, want %q", n, got, want)
+		}
+	}
+
+	now := time.Date(2026, 11, 25, 14, 30, 0, 0, time.UTC)
+	if got := formatTargetsLine(nil); got != "" {
+		t.Errorf("empty targets = %q", got)
+	}
+	hosts := []proxy.HostStats{
+		{Host: "z.example.com", ActiveConns: 0, LastSeen: now.Add(-time.Second)},
+		{Host: "b.example.com", ActiveConns: 1, LastSeen: now.Add(-5 * time.Second)},
+		{Host: "a.example.com", ActiveConns: 1, LastSeen: now.Add(-5 * time.Second)},
+		{Host: "c.example.com", ActiveConns: 2, LastSeen: now.Add(-10 * time.Second)},
+		{Host: "d.example.com", ActiveConns: 0, LastSeen: now},
+	}
+	if got, want := formatTargetsLine(hosts), "Цели: c.example.com, a.example.com, b.example.com (+2)"; got != want {
+		t.Errorf("formatTargetsLine = %q, want %q", got, want)
+	}
+}
+
+func TestClientCorrelationAndOverflow(t *testing.T) {
+	now := time.Date(2026, 11, 25, 15, 0, 0, 0, time.UTC)
+	peers := []tsn.PeerInfo{
+		{
+			HostName:      "offline-old",
+			DNSName:       "offline-old.example.ts.net.",
+			IPs:           []netip.Addr{netip.MustParseAddr("100.64.0.9")},
+			Online:        false,
+			LastHandshake: now.Add(-30 * time.Minute),
+		},
+		{
+			HostName: "dual-laptop",
+			DNSName:  "dual-laptop.example.ts.net.",
+			IPs:      []netip.Addr{netip.MustParseAddr("fd7a:115c:a1e0::2"), netip.MustParseAddr("100.64.0.2")},
+			Online:   true,
+			CurAddr:  "203.0.113.5:41641",
+		},
+		{
+			HostName: "relay-mac",
+			DNSName:  "relay-mac.example.ts.net.",
+			IPs:      []netip.Addr{netip.MustParseAddr("100.101.102.103")},
+			Online:   true,
+			Relay:    "fra",
+		},
+	}
+	stats := proxy.Stats{
+		ActiveConns:  1,
+		TotalConns:   5,
+		LastActivity: now.Add(-10 * time.Second),
+		Peers: []proxy.PeerStats{
+			// Dual-stack entries for dual-laptop: should merge!
+			{IP: "100.64.0.2", ActiveConns: 1, TotalConns: 2, BytesUp: 400, BytesDown: 624, LastSeen: now.Add(-20 * time.Second)},
+			{IP: "fd7a:115c:a1e0::2", ActiveConns: 1, TotalConns: 1, BytesUp: 100, BytesDown: 924, LastSeen: now.Add(-5 * time.Second)},
+			// Relay peer recently active:
+			{IP: "100.101.102.103", ActiveConns: 0, TotalConns: 1, BytesUp: 256, BytesDown: 256, LastSeen: now.Add(-30 * time.Second)},
+			// Unmatched proxy IP:
+			{IP: "192.0.2.50", ActiveConns: 0, TotalConns: 1, BytesUp: 100, BytesDown: 100, LastSeen: now.Add(-120 * time.Second)},
+		},
+	}
+
+	v := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Peers: peers, Stats: stats, Now: now})
+	if want := "Клиенты: 4 (в сети 2, активны 2)"; v.Lines[srvLineClientsHdr] != want {
+		t.Fatalf("clients hdr = %q, want %q", v.Lines[srvLineClientsHdr], want)
+	}
+	if want := "  • dual-laptop (100.64.0.2) — активен, 2 соед., напрямую, 2.0 КБ"; v.Lines[srvLineClient0] != want {
+		t.Errorf("client0 = %q, want %q", v.Lines[srvLineClient0], want)
+	}
+	if want := "  • relay-mac (100.101.102.103) — активен недавно, relay fra, 512 Б, посл. 14:59:30"; v.Lines[srvLineClient1] != want {
+		t.Errorf("client1 = %q, want %q", v.Lines[srvLineClient1], want)
+	}
+	if want := "  • 192.0.2.50 — не в сети, 200 Б, посл. 14:58:00"; v.Lines[srvLineClient2] != want {
+		t.Errorf("client2 = %q, want %q", v.Lines[srvLineClient2], want)
+	}
+	if want := "  • offline-old (100.64.0.9) — не в сети, был 14:30"; v.Lines[srvLineClient3] != want {
+		t.Errorf("client3 = %q, want %q", v.Lines[srvLineClient3], want)
+	}
+	if v.Lines[srvLineClientMore] != "" {
+		t.Errorf("unexpected overflow line %q", v.Lines[srvLineClientMore])
+	}
+
+	// Overflow (> 6 clients).
+	var many []tsn.PeerInfo
+	for i := 1; i <= 8; i++ {
+		many = append(many, tsn.PeerInfo{
+			HostName: fmt.Sprintf("peer-%d", i),
+			IPs:      []netip.Addr{netip.MustParseAddr(fmt.Sprintf("192.0.2.%d", i))},
+			Online:   true,
+		})
+	}
+	vo := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Peers: many, Now: now})
+	if want := "Клиенты: 8 (в сети 8)"; vo.Lines[srvLineClientsHdr] != want {
+		t.Errorf("overflow hdr = %q, want %q", vo.Lines[srvLineClientsHdr], want)
+	}
+	if want := "  … и ещё 2"; vo.Lines[srvLineClientMore] != want {
+		t.Errorf("overflow more = %q, want %q", vo.Lines[srvLineClientMore], want)
+	}
+}
+
+func TestGraceRemaining(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	grace := 75 * time.Second
+	if got := graceRemaining(proxy.Stats{ActiveConns: 1, LastActivity: now.Add(-10 * time.Second)}, now, grace); got != 0 {
+		t.Errorf("active conns > 0: got %v, want 0", got)
+	}
+	if got := graceRemaining(proxy.Stats{}, now, grace); got != 0 {
+		t.Errorf("zero LastActivity: got %v, want 0", got)
+	}
+	if got := graceRemaining(proxy.Stats{LastActivity: now.Add(-74 * time.Second)}, now, grace); got != time.Second {
+		t.Errorf("74s elapsed: got %v, want 1s", got)
+	}
+	if got := graceRemaining(proxy.Stats{LastActivity: now.Add(-75 * time.Second)}, now, grace); got != 0 {
+		t.Errorf("75s elapsed: got %v, want 0", got)
 	}
 }
 
@@ -542,29 +743,39 @@ func testCtl(inBundle, noSystem bool, unloadErr error) (*serverCtl, *fakeHandle,
 
 func TestServerDisableEnable(t *testing.T) {
 	ctl, h, calls := testCtl(true, false, nil)
-	ctl.update("Running", "", "100.64.0.1", nil)
-	if title, _, _, _ := h.snapshot(); title != "CTS ✓" {
-		t.Fatalf("title %q", title)
+	peers := []tsn.PeerInfo{{HostName: "laptop", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, Online: true}}
+	ctl.update("Running", "", "100.64.0.1", nil, peers, nil, proxy.Stats{})
+	if icon, title, _, _, _ := h.snapshot(); icon != ui.IconCheckTemplate || title != "CTS" {
+		t.Fatalf("icon=%v title %q", icon, title)
+	}
+
+	// Failed peers read keeps last good peers.
+	ctl.update("Running", "", "100.64.0.1", nil, nil, errors.New("peers err"), proxy.Stats{})
+	h.mu.Lock()
+	cHdr := h.lines[srvLineClientsHdr]
+	h.mu.Unlock()
+	if cHdr != "Клиенты: 1 (в сети 1)" {
+		t.Fatalf("failed peers read lost peers: %q", cHdr)
 	}
 
 	ctl.act(rules.ActDisable)
 	if got := strings.Join(*calls, " "); got != "setEnabled(false)" {
 		t.Fatalf("calls %q, want setEnabled(false) once", got)
 	}
-	if title, line0, dis, en := h.snapshot(); title != "CTS выкл" || line0 != "Статус: выключен" || dis || !en {
-		t.Fatalf("after Выключить: %q %q Выключить shown %v, Включить shown %v", title, line0, dis, en)
+	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconNone || title != "CTS выкл" || line0 != "Статус: выключен" || dis || !en {
+		t.Fatalf("after Выключить: icon=%v %q %q Выключить shown %v, Включить shown %v", icon, title, line0, dis, en)
 	}
-	ctl.update("Running", "", "100.64.0.1", nil)
-	if title, line0, _, _ := h.snapshot(); title != "CTS выкл" || line0 != "Статус: выключен" {
-		t.Fatalf("a status read turned the off title into %q %q", title, line0)
+	ctl.update("Running", "", "100.64.0.1", nil, peers, nil, proxy.Stats{})
+	if icon, title, line0, _, _ := h.snapshot(); icon != ui.IconNone || title != "CTS выкл" || line0 != "Статус: выключен" {
+		t.Fatalf("a status read turned the off title into icon=%v %q %q", icon, title, line0)
 	}
 
 	ctl.act(rules.ActEnable)
 	if got := strings.Join(*calls, " "); got != "setEnabled(false) setEnabled(true)" {
 		t.Fatalf("calls %q", got)
 	}
-	if title, line0, dis, en := h.snapshot(); title != "CTS ✓" || line0 != "Статус: подключён" || !dis || en {
-		t.Fatalf("after Включить: %q %q Выключить shown %v, Включить shown %v", title, line0, dis, en)
+	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconCheckTemplate || title != "CTS" || line0 != "Статус: подключён" || !dis || en {
+		t.Fatalf("after Включить: icon=%v %q %q Выключить shown %v, Включить shown %v", icon, title, line0, dis, en)
 	}
 }
 
@@ -617,6 +828,82 @@ func TestFindServer(t *testing.T) {
 	relayed := []tsn.PeerInfo{{HostName: "claude-tunnel-server", IPs: []netip.Addr{ip}, Relay: "zzz"}}
 	if s := findServer(relayed, "100.101.102.103:8443"); s.Direct || s.Relay != "zzz" || s.Online {
 		t.Errorf("relayed: %+v", s)
+	}
+}
+
+// srvPeer is a peer with the server hostname.
+func srvPeer(dns string, online bool, ips ...string) tsn.PeerInfo {
+	p := tsn.PeerInfo{HostName: config.ServerHostname, DNSName: dns, Online: online}
+	for _, s := range ips {
+		p.IPs = append(p.IPs, netip.MustParseAddr(s))
+	}
+	return p
+}
+
+func TestDefaultServerPeer(t *testing.T) {
+	other := tsn.PeerInfo{HostName: "other", DNSName: "other.example.ts.net.", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}, Online: true}
+	pick := func(peers ...tsn.PeerInfo) (string, bool) {
+		p, ok := defaultServerPeer(peers)
+		return p.DNSName, ok
+	}
+	if _, ok := pick(); ok {
+		t.Error("no peers: found one")
+	}
+	if _, ok := pick(other); ok {
+		t.Error("no server peer: found one")
+	}
+	one := srvPeer("claude-tunnel-server.example.ts.net.", false, "100.101.102.103")
+	if got, ok := pick(other, one); !ok || got != one.DNSName {
+		t.Errorf("one: %q %v", got, ok)
+	}
+
+	offline := srvPeer("claude-tunnel-server-1.example.ts.net.", false, "100.64.0.1")
+	online := srvPeer("claude-tunnel-server-2.example.ts.net.", true, "100.64.0.2")
+	for _, peers := range [][]tsn.PeerInfo{{offline, online, other}, {other, online, offline}} {
+		if got, _ := pick(peers...); got != online.DNSName {
+			t.Errorf("offline and online: %q, want the online one", got)
+		}
+	}
+
+	low := srvPeer("claude-tunnel-server-1.example.ts.net.", true, "100.64.0.1")
+	high := srvPeer("claude-tunnel-server-2.example.ts.net.", true, "100.64.0.2")
+	for _, peers := range [][]tsn.PeerInfo{{low, high}, {high, low}} {
+		if got, _ := pick(peers...); got != low.DNSName {
+			t.Errorf("two online: %q, want the lowest DNS name", got)
+		}
+	}
+
+	noIPs := srvPeer("claude-tunnel-server-0.example.ts.net.", true)
+	if got, ok := pick(noIPs, offline); !ok || got != offline.DNSName {
+		t.Errorf("candidate without IPs: %q %v, want it skipped", got, ok)
+	}
+	if _, ok := pick(noIPs); ok {
+		t.Error("a server peer without IPs was picked")
+	}
+}
+
+func TestDialAddr(t *testing.T) {
+	other := tsn.PeerInfo{HostName: "other", DNSName: "other.example.ts.net.", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.9")}, Online: true}
+	peers := []tsn.PeerInfo{other, srvPeer("claude-tunnel-server-1.example.ts.net.", true, "100.101.102.103")}
+	cases := []struct {
+		name   string
+		source int
+		addr   string
+		peers  []tsn.PeerInfo
+		want   string
+	}{
+		{"flag: as given", rules.AddrFromFlag, "100.64.0.1:8443", peers, "100.64.0.1:8443"},
+		{"file: as baked", rules.AddrFromFile, "100.64.0.2:8443", peers, "100.64.0.2:8443"},
+		{"default: the server peer", rules.AddrDefault, config.DefaultServerAddr, peers, "100.101.102.103:8443"},
+		{"default, no server peer", rules.AddrDefault, config.DefaultServerAddr, peers[:1], config.DefaultServerAddr},
+		{"default, no peers", rules.AddrDefault, config.DefaultServerAddr, nil, config.DefaultServerAddr},
+		{"default, IPv6 only", rules.AddrDefault, config.DefaultServerAddr,
+			[]tsn.PeerInfo{srvPeer("claude-tunnel-server.example.ts.net.", true, "fd7a:115c:a1e0::9")}, "[fd7a:115c:a1e0::9]:8443"},
+	}
+	for _, c := range cases {
+		if got := dialAddr(c.source, c.addr, c.peers); got != c.want {
+			t.Errorf("%s: %q, want %q", c.name, got, c.want)
+		}
 	}
 }
 

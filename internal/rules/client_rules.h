@@ -64,6 +64,9 @@ bool cl_show_login(bool needs_login, bool seeded);
 bool cl_watch_checks(bool state_changed, uint32_t tick);
 bool cl_auto_apply(bool allowed, bool installed);
 bool cl_disable_quits(bool allowed, bool undo_ok);
+bool cl_bad_place(bool translocated, bool in_bundle, bool read_only);
+bool cl_dial_peer(uint32_t addr_source, bool peer_found);
+bool cl_prefers(bool cand_online, bool best_online);
 
 /* -------------------------------------------------------
    Function implementations
@@ -186,6 +189,21 @@ bool cl_disable_quits(bool allowed, bool undo_ok) {
     return ((allowed == false) || undo_ok);
 }
 
+bool cl_bad_place(bool translocated, bool in_bundle, bool read_only) {
+    if (translocated) {
+        return true;
+    }
+    return (in_bundle && read_only);
+}
+
+bool cl_dial_peer(uint32_t addr_source, bool peer_found) {
+    return ((addr_source == CL_ADDR_DEFAULT) && peer_found);
+}
+
+bool cl_prefers(bool cand_online, bool best_online) {
+    return (cand_online && (best_online == false));
+}
+
 /* -------------------------------------------------------
    Tests
    ------------------------------------------------------- */
@@ -298,6 +316,29 @@ void test_cl_watch_rules(void) {
     assert((CL_WATCH_EVERY == 12));
 }
 
+void test_cl_place_and_dial_rules(void) {
+    assert((cl_bad_place(false, false, false) == false));
+    assert((cl_bad_place(false, false, true) == false));
+    assert((cl_bad_place(false, true, false) == false));
+    assert((cl_bad_place(false, true, true) == true));
+    assert((cl_bad_place(true, false, false) == true));
+    assert((cl_bad_place(true, false, true) == true));
+    assert((cl_bad_place(true, true, false) == true));
+    assert((cl_bad_place(true, true, true) == true));
+    assert((cl_dial_peer(CL_ADDR_FLAG, true) == false));
+    assert((cl_dial_peer(CL_ADDR_FLAG, false) == false));
+    assert((cl_dial_peer(CL_ADDR_FILE, true) == false));
+    assert((cl_dial_peer(CL_ADDR_FILE, false) == false));
+    assert((cl_dial_peer(CL_ADDR_DEFAULT, true) == true));
+    assert((cl_dial_peer(CL_ADDR_DEFAULT, false) == false));
+    assert((cl_dial_peer(9, true) == false));
+    assert((cl_dial_peer(9, false) == false));
+    assert((cl_prefers(true, true) == false));
+    assert((cl_prefers(true, false) == true));
+    assert((cl_prefers(false, true) == false));
+    assert((cl_prefers(false, false) == false));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -312,7 +353,8 @@ int main(void) {
     test_cl_pac_rules();
     test_cl_menu_rules();
     test_cl_watch_rules();
-    printf("All %d tests passed.\n", 6);
+    test_cl_place_and_dial_rules();
+    printf("All %d tests passed.\n", 7);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

@@ -4,7 +4,9 @@
 ; This spec decides: whether the client may start on this Mac (host guard, translocation) and its exit codes;
 ; whether it may change the system; the mode and the server address source; the PAC state of a network service and
 ; whether every service uses ours; the menu title, line codes, alerts and login offer for one check; how often the
-; checks run; when the system changes are applied on start; and whether "Vyklyuchit" ends the program.
+; checks run; when the system changes are applied on start; whether "Vyklyuchit" ends the program; whether the
+; bundle is in a bad place (translocated or on a read-only volume); and when the client dials the server peer found by
+; its hostname, and which of two such peers it prefers.
 ; Go runs the checks and the commands, reads the files, and maps the codes to the Russian texts (cmd/claude-tunnel,
 ; internal/sysconf, internal/status).
 ; Generated C: internal/rules/client_rules.h (scripts/gen-rules.sh). ASCII only.
@@ -158,6 +160,23 @@ pub fn cl_disable_quits(allowed: bool, undo_ok: bool) -> bool {
     return allowed == false or undo_ok;
 }
 
+; A bad place: a translocated path, or a bundle on a read-only volume (the mounted image). Both take the
+; translocation exit, before anything is written.
+pub fn cl_bad_place(translocated: bool, in_bundle: bool, read_only: bool) -> bool {
+    if (translocated) { return true; }
+    return in_bundle and read_only;
+}
+
+; With the default address the client dials the server peer found by its hostname; a given address is dialed as is.
+pub fn cl_dial_peer(addr_source: u32, peer_found: bool) -> bool {
+    return addr_source == CL_ADDR_DEFAULT and peer_found;
+}
+
+; Of two server peers, the candidate replaces the best so far only when it is online and the best is not.
+pub fn cl_prefers(cand_online: bool, best_online: bool) -> bool {
+    return cand_online and best_online == false;
+}
+
 test cl_start_rules {
     // cl_may_start
     assert cl_may_start(false, false, false) == true;
@@ -266,4 +285,30 @@ test cl_watch_rules {
     assert cl_watch_checks(false, 24) == true;
     assert cl_watch_checks(false, 0) == true;
     assert CL_WATCH_EVERY == 12;
+}
+
+test cl_place_and_dial_rules {
+    // cl_bad_place: all 8 inputs (translocated, in_bundle, read_only)
+    assert cl_bad_place(false, false, false) == false;
+    assert cl_bad_place(false, false, true) == false;
+    assert cl_bad_place(false, true, false) == false;
+    assert cl_bad_place(false, true, true) == true;
+    assert cl_bad_place(true, false, false) == true;
+    assert cl_bad_place(true, false, true) == true;
+    assert cl_bad_place(true, true, false) == true;
+    assert cl_bad_place(true, true, true) == true;
+    // cl_dial_peer: the three sources and an unknown one, peer found or not
+    assert cl_dial_peer(CL_ADDR_FLAG, true) == false;
+    assert cl_dial_peer(CL_ADDR_FLAG, false) == false;
+    assert cl_dial_peer(CL_ADDR_FILE, true) == false;
+    assert cl_dial_peer(CL_ADDR_FILE, false) == false;
+    assert cl_dial_peer(CL_ADDR_DEFAULT, true) == true;
+    assert cl_dial_peer(CL_ADDR_DEFAULT, false) == false;
+    assert cl_dial_peer(9, true) == false;
+    assert cl_dial_peer(9, false) == false;
+    // cl_prefers
+    assert cl_prefers(true, true) == false;
+    assert cl_prefers(true, false) == true;
+    assert cl_prefers(false, true) == false;
+    assert cl_prefers(false, false) == false;
 }

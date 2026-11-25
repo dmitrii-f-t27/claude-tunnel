@@ -29,8 +29,18 @@ type Spec struct {
 	Actions []Action
 }
 
+// Icon is the menu-bar icon shown next to the title.
+type Icon int
+
+const (
+	IconNone Icon = iota
+	IconCheckTemplate
+	IconCheckGreen
+)
+
 // Handle updates a running menu. It is safe for concurrent use.
 type Handle interface {
+	SetIcon(icon Icon)
 	SetTitle(text string)
 	// SetLine sets status line i; "" hides it.
 	SetLine(i int, text string)
@@ -45,32 +55,79 @@ type tray struct {
 	actions []*systray.MenuItem
 	login   *systray.MenuItem
 
-	mu  sync.Mutex
-	url string
+	mu             sync.Mutex
+	icon           Icon
+	title          string
+	lineTexts      []string
+	url            string
+	actionsVisible []bool
 }
 
-func (t *tray) SetTitle(text string) { systray.SetTitle(text) }
+func (t *tray) SetIcon(icon Icon) {
+	t.mu.Lock()
+	if icon == t.icon {
+		t.mu.Unlock()
+		return
+	}
+	t.icon = icon
+	t.mu.Unlock()
+
+	switch icon {
+	case IconCheckTemplate:
+		b := checkTemplateIconPNG()
+		systray.SetTemplateIcon(b, b)
+	case IconCheckGreen:
+		systray.SetIcon(checkGreenIconPNG())
+	default:
+		// systray_darwin.go indexes &iconBytes[0]; a single non-image byte
+		// avoids a nil/empty slice panic and clears statusItem.button.image.
+		systray.SetIcon([]byte{0})
+	}
+}
+
+func (t *tray) SetTitle(text string) {
+	t.mu.Lock()
+	if text == t.title {
+		t.mu.Unlock()
+		return
+	}
+	t.title = text
+	t.mu.Unlock()
+	systray.SetTitle(text)
+}
 
 func (t *tray) SetLine(i int, text string) {
-	if i < 0 || i >= len(t.lines) {
+	t.mu.Lock()
+	if i < 0 || i >= len(t.lines) || t.lineTexts[i] == text {
+		t.mu.Unlock()
 		return
 	}
+	t.lineTexts[i] = text
+	it := t.lines[i]
+	t.mu.Unlock()
+
 	if text == "" {
-		t.lines[i].Hide()
+		it.Hide()
 		return
 	}
-	t.lines[i].SetTitle(text)
-	t.lines[i].Show()
+	it.SetTitle(text)
+	it.Show()
 }
 
 func (t *tray) SetActionVisible(i int, visible bool) {
-	if i < 0 || i >= len(t.actions) {
+	t.mu.Lock()
+	if i < 0 || i >= len(t.actions) || t.actionsVisible[i] == visible {
+		t.mu.Unlock()
 		return
 	}
+	t.actionsVisible[i] = visible
+	it := t.actions[i]
+	t.mu.Unlock()
+
 	if visible {
-		t.actions[i].Show()
+		it.Show()
 	} else {
-		t.actions[i].Hide()
+		it.Hide()
 	}
 }
 
@@ -102,7 +159,11 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 	systray.Run(func() {
 		systray.SetTitle(spec.Title)
 		systray.SetTooltip("Claude Tunnel")
-		t := &tray{}
+		t := &tray{
+			title:          spec.Title,
+			lineTexts:      append([]string(nil), spec.Lines...),
+			actionsVisible: make([]bool, len(spec.Actions)),
+		}
 		for _, l := range spec.Lines {
 			it := systray.AddMenuItem(l, "")
 			it.Disable()
@@ -124,7 +185,8 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 		if len(spec.Actions) > 0 {
 			systray.AddSeparator()
 		}
-		for _, a := range spec.Actions {
+		for i, a := range spec.Actions {
+			t.actionsVisible[i] = !a.Hidden
 			it := systray.AddMenuItem(a.Title, "")
 			if a.Hidden {
 				it.Hide()
@@ -161,10 +223,19 @@ func Alert(message string) {
 	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
 }
 
+// Notice is Alert for an informational message: the same dialog without
+// the critical mark.
+func Notice(message string) {
+	script := `display alert "Claude Tunnel" message ` + appleScriptString(message) +
+		` as informational buttons {"OK"} default button "OK"`
+	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
+}
+
 type headless struct {
 	logf func(format string, args ...any)
 
 	mu      sync.Mutex
+	icon    Icon
 	title   string
 	lines   []string
 	url     string
@@ -179,6 +250,12 @@ func Headless(spec Spec, logf func(format string, args ...any)) Handle {
 		h.actions = append(h.actions, !a.Hidden)
 	}
 	return h
+}
+
+func (h *headless) SetIcon(icon Icon) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.icon = icon
 }
 
 func (h *headless) SetTitle(text string) {

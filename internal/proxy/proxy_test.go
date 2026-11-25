@@ -16,6 +16,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -710,6 +711,228 @@ func TestDisableRace(t *testing.T) {
 		on = !on
 		s.SetEnabled(on)
 		_ = s.Enabled()
+		runtime.Gosched()
+	}
+}
+
+func TestStatsAndOnChange(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	var clockMu sync.Mutex
+	curTime := func() time.Time {
+		clockMu.Lock()
+		defer clockMu.Unlock()
+		return now
+	}
+	advance := func(d time.Duration) {
+		clockMu.Lock()
+		now = now.Add(d)
+		clockMu.Unlock()
+	}
+
+	var changes atomic.Int32
+	var snapshots []Stats
+	var snapMu sync.Mutex
+	var s *Server
+	s = &Server{
+		AllowAddr: allowAll,
+		Dial:      mapDial(startUpstream(t), nil, nil),
+		Now:       curTime,
+		OnChange: func() {
+			changes.Add(1)
+			// Calling Stats() inside OnChange must never deadlock.
+			st := s.Stats()
+			snapMu.Lock()
+			snapshots = append(snapshots, st)
+			snapMu.Unlock()
+		},
+	}
+	addr := startProxy(t, s)
+
+	// Rejected requests (403, 405, garbage) must not count or fire OnChange.
+	_, _, resp := connect(t, addr, "CONNECT example.com:80 HTTP/1.1\r\nHost: example.com:80\r\n\r\n")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("403 status %d", resp.StatusCode)
+	}
+	_, _, resp = connect(t, addr, "GET http://example.com/ HTTP/1.1\r\nHost: example.com\r\n\r\n")
+	if resp.StatusCode != http.StatusMethodNotAllowed {
+		t.Fatalf("405 status %d", resp.StatusCode)
+	}
+	g, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = g.SetDeadline(time.Now().Add(5 * time.Second))
+	_, _ = io.WriteString(g, "not-http\r\n\r\n")
+	_, _ = io.ReadAll(g)
+	g.Close()
+
+	if changes.Load() != 0 {
+		t.Fatalf("rejected requests fired OnChange %d times", changes.Load())
+	}
+	if st := s.Stats(); st.TotalConns != 0 || st.ActiveConns != 0 || !st.LastActivity.IsZero() || len(st.Peers) != 0 || len(st.Hosts) != 0 {
+		t.Fatalf("rejected requests mutated stats: %+v", st)
+	}
+
+	if got := normalizeHost("API.Claude.AI."); got != "api.claude.ai" {
+		t.Fatalf("normalizeHost = %q, want api.claude.ai", got)
+	}
+	if got := normalizePeer("::ffff:192.0.2.1"); got != "192.0.2.1" {
+		t.Fatalf("normalizePeer = %q, want 192.0.2.1", got)
+	}
+
+	// Open an active tunnel with mixed-case trailing-dot host (LOCALHOST. resolves locally).
+	c, br, resp := connect(t, addr, "CONNECT LOCALHOST.:443 HTTP/1.1\r\nHost: LOCALHOST.:443\r\n\r\n")
+	if resp.StatusCode != 200 {
+		t.Fatalf("status %d", resp.StatusCode)
+	}
+	// Wait for beginTunnel OnChange (open).
+	deadline := time.Now().Add(2 * time.Second)
+	for changes.Load() < 1 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	st := s.Stats()
+	if st.ActiveConns != 1 || st.TotalConns != 1 || !st.LastActivity.Equal(curTime()) {
+		t.Fatalf("open stats = %+v", st)
+	}
+	if len(st.Hosts) != 1 || st.Hosts[0].Host != "localhost" || st.Hosts[0].ActiveConns != 1 {
+		t.Fatalf("open hosts = %+v", st.Hosts)
+	}
+	if len(st.Peers) != 1 || st.Peers[0].IP != "127.0.0.1" || st.Peers[0].ActiveConns != 1 || st.Peers[0].LastTarget != "localhost" {
+		t.Fatalf("open peers = %+v", st.Peers)
+	}
+
+	advance(5 * time.Second)
+	if _, err := io.WriteString(c, "hello"); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.CloseWrite(); err != nil {
+		t.Fatal(err)
+	}
+	rest, err := io.ReadAll(br)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(rest) != "got:hello|tail" {
+		t.Fatalf("reply %q", rest)
+	}
+	c.Close()
+
+	// Wait for endTunnel OnChange (close).
+	deadline = time.Now().Add(2 * time.Second)
+	for changes.Load() < 2 && time.Now().Before(deadline) {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if got := changes.Load(); got != 2 {
+		t.Fatalf("OnChange count = %d, want 2", got)
+	}
+
+	st = s.Stats()
+	wantUp := int64(len("hello"))
+	wantDown := int64(len("got:hello|tail"))
+	if st.ActiveConns != 0 || st.TotalConns != 1 || st.BytesUp != wantUp || st.BytesDown != wantDown {
+		t.Fatalf("closed stats = %+v, want active=0 total=1 up=%d down=%d", st, wantUp, wantDown)
+	}
+	if !st.LastActivity.Equal(curTime()) {
+		t.Fatalf("LastActivity = %v, want %v", st.LastActivity, curTime())
+	}
+	if len(st.Peers) != 1 || st.Peers[0].ActiveConns != 0 || st.Peers[0].BytesUp != wantUp || st.Peers[0].BytesDown != wantDown {
+		t.Fatalf("closed peers = %+v", st.Peers)
+	}
+	if len(st.Hosts) != 1 || st.Hosts[0].ActiveConns != 0 || st.Hosts[0].TotalConns != 1 {
+		t.Fatalf("closed hosts = %+v", st.Hosts)
+	}
+	snapMu.Lock()
+	if len(snapshots) != 2 || snapshots[0].ActiveConns != 1 || snapshots[1].ActiveConns != 0 {
+		t.Fatalf("OnChange snapshots = %+v", snapshots)
+	}
+	snapMu.Unlock()
+}
+
+func TestStatsCapsAndEviction(t *testing.T) {
+	now := time.Date(2026, 11, 25, 12, 0, 0, 0, time.UTC)
+	s := &Server{
+		Now: func() time.Time {
+			now = now.Add(time.Second)
+			return now
+		},
+	}
+	for i := 0; i < 80; i++ {
+		peer := fmt.Sprintf("::ffff:192.0.2.%d", i%250)
+		if i >= 64 {
+			peer = fmt.Sprintf("203.0.113.%d", i)
+		}
+		host := fmt.Sprintf("h%d.example.com.", i)
+		pe, he := s.beginTunnel(peer, host)
+		s.endTunnel(pe, he)
+	}
+	st := s.Stats()
+	if len(st.Peers) != maxTrackedPeers {
+		t.Fatalf("len(Peers) = %d, want %d", len(st.Peers), maxTrackedPeers)
+	}
+	if len(st.Hosts) != maxTrackedHosts {
+		t.Fatalf("len(Hosts) = %d, want %d", len(st.Hosts), maxTrackedHosts)
+	}
+	if st.TotalConns != 80 || st.ActiveConns != 0 {
+		t.Fatalf("TotalConns=%d ActiveConns=%d", st.TotalConns, st.ActiveConns)
+	}
+}
+
+func TestStatsConcurrentRace(t *testing.T) {
+	var s *Server
+	s = &Server{
+		AllowAddr: allowAll,
+		Dial:      mapDial(startEcho(t), nil, nil),
+		OnChange: func() {
+			_ = s.Stats()
+		},
+	}
+	addr := startProxy(t, s)
+	const req = "CONNECT 160.79.104.10:443 HTTP/1.1\r\nHost: api.claude.ai:443\r\n\r\n"
+
+	var wg sync.WaitGroup
+	done := make(chan struct{})
+	for i := 0; i < 16; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			c, err := net.Dial("tcp", addr)
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+			if _, err := io.WriteString(c, req); err != nil {
+				return
+			}
+			br := bufio.NewReader(c)
+			resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+			if err != nil || resp.StatusCode != 200 {
+				return
+			}
+			msg := fmt.Sprintf("race-%d", i)
+			_, _ = io.WriteString(c, msg)
+			_, _ = io.ReadFull(br, make([]byte, len(msg)))
+		}(i)
+	}
+	go func() {
+		wg.Wait()
+		close(done)
+	}()
+	on := true
+	for {
+		select {
+		case <-done:
+			s.SetEnabled(true)
+			st := s.Stats()
+			if st.ActiveConns != 0 {
+				t.Fatalf("ActiveConns after completion = %d, want 0", st.ActiveConns)
+			}
+			return
+		default:
+		}
+		on = !on
+		s.SetEnabled(on)
+		_ = s.Stats()
 		runtime.Gosched()
 	}
 }

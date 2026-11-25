@@ -5,7 +5,11 @@
 ; This spec decides: the mode after a menu action; whether the proxy accepts in a mode; which of the two toggle items
 ; is shown; whether an action ends the program; the menu title and status codes for a mode and a tailnet state;
 ; whether the login link is offered; and when the server writes its launchd job and unloads it on "Vykhod".
-; Go reads the tailnet state, runs launchctl, and maps the codes to the Russian texts (cmd/claude-tunnel).
+; It also decides how the server starts: the start plan (serve here, hand itself over to launchd, or refuse a bad
+; place: a translocated path or a read-only volume such as the mounted image), whether a busy lock is a calm notice,
+; the hand-over step for the state of the loaded job, and whether the hand-over is done.
+; Go reads the tailnet state and the job state, runs launchctl, and maps the codes to the Russian texts
+; (cmd/claude-tunnel).
 ; Generated C: internal/rules/server_rules.h (scripts/gen-rules.sh). ASCII only.
 
 module ClaudeTunnelServerRules;
@@ -32,6 +36,22 @@ pub const SV_ST_OFF : u32 = 100;
 pub const SV_TITLE_NO : u32 = 0;
 pub const SV_TITLE_OK : u32 = 1;
 pub const SV_TITLE_OFF : u32 = 2;
+
+; --- Menu icon and proxy activity grace period ------------------------------------------------------------------------
+pub const SV_ICON_NONE : u32 = 0;
+pub const SV_ICON_IDLE : u32 = 1;
+pub const SV_ICON_ACTIVE : u32 = 2;
+pub const SV_ACTIVE_GRACE_SEC : u32 = 75;
+
+; --- Start plans: serve in this process, hand over to launchd, refuse a bad place ----------------------------------
+pub const SV_START_SERVE : u32 = 0;
+pub const SV_START_HANDOVER : u32 = 1;
+pub const SV_START_REFUSE_PLACE : u32 = 2;
+
+; --- Hand-over steps for the loaded job: serve here (the job is this process), load it, unload then load ----------
+pub const SV_HO_SERVE : u32 = 0;
+pub const SV_HO_BOOTSTRAP : u32 = 1;
+pub const SV_HO_BOOTOUT_THEN_BOOTSTRAP : u32 = 2;
 
 ; The mode after an action. Quit and an unknown action keep the mode.
 pub fn sv_next_mode(mode: u32, action: u32) -> u32 {
@@ -66,6 +86,20 @@ pub fn sv_title(mode: u32, ts: u32) -> u32 {
     return SV_TITLE_NO;
 }
 
+; Proxy activity: true when at least one tunnel is open or the last tunnel traffic was within the grace period.
+pub fn sv_proxy_active(open_conns: u32, has_activity: bool, since_last_sec: u32) -> bool {
+    if (open_conns > 0) { return true; }
+    if (has_activity and since_last_sec < SV_ACTIVE_GRACE_SEC) { return true; }
+    return false;
+}
+
+; The menu bar icon: none unless the server is on and the tailnet runs; else active or idle.
+pub fn sv_icon(mode: u32, ts: u32, active: bool) -> u32 {
+    if (sv_title(mode, ts) != SV_TITLE_OK) { return SV_ICON_NONE; }
+    if (active) { return SV_ICON_ACTIVE; }
+    return SV_ICON_IDLE;
+}
+
 ; The status line: SV_ST_OFF while not on, else the tailnet state.
 pub fn sv_status(mode: u32, ts: u32) -> u32 {
     if (mode != SV_MODE_ON) { return SV_ST_OFF; }
@@ -85,6 +119,39 @@ pub fn sv_writes_agent(in_bundle: bool, no_system: bool) -> bool {
 ; "Vykhod" unloads the launchd job under the same condition as writing it.
 pub fn sv_quit_unloads_agent(in_bundle: bool, no_system: bool) -> bool {
     return sv_writes_agent(in_bundle, no_system);
+}
+
+; A bad place for the server: a translocated path or a read-only volume (a plist there stops working after eject).
+pub fn sv_bad_place(translocated: bool, read_only: bool) -> bool {
+    return translocated or read_only;
+}
+
+; The start plan. Started by launchd (its label in XPC_SERVICE_NAME) the server serves as before. Outside a bundle,
+; with -no-system or with dev flags it serves too: the launchd child gets no arguments. Else a bad place is refused,
+; and any other start hands the server over to launchd.
+pub fn sv_start_plan(env_is_label: bool, in_bundle: bool, no_system: bool, dev_flags: bool, bad_place: bool) -> u32 {
+    if (env_is_label) { return SV_START_SERVE; }
+    if (in_bundle == false or no_system or dev_flags) { return SV_START_SERVE; }
+    if (bad_place) { return SV_START_REFUSE_PLACE; }
+    return SV_START_HANDOVER;
+}
+
+; A busy lock is a calm notice only for a hand-over start; every other plan keeps the alert.
+pub fn sv_busy_is_notice(plan: u32) -> bool {
+    return plan == SV_START_HANDOVER;
+}
+
+; The hand-over step. When the loaded job's pid is this process, this process is the job and serves; this wins
+; also when the job reads as not loaded. Else a loaded job is unloaded first, and a job that is not loaded is loaded.
+pub fn sv_handover_step(job_loaded: bool, job_pid_is_self: bool) -> u32 {
+    if (job_pid_is_self) { return SV_HO_SERVE; }
+    if (job_loaded) { return SV_HO_BOOTOUT_THEN_BOOTSTRAP; }
+    return SV_HO_BOOTSTRAP;
+}
+
+; The hand-over is done when the load succeeded and the job runs with a stable pid.
+pub fn sv_handover_done(bootstrap_ok: bool, job_runs: bool) -> bool {
+    return bootstrap_ok and job_runs;
 }
 
 test sv_mode_machine {
@@ -136,4 +203,88 @@ test sv_agent_rules {
     assert sv_quit_unloads_agent(true, true) == false;
     assert sv_quit_unloads_agent(false, false) == false;
     assert sv_quit_unloads_agent(false, true) == false;
+}
+
+test sv_start_rules {
+    // sv_start_plan: all 32 inputs (env_is_label, in_bundle, no_system, dev_flags, bad_place)
+    assert sv_start_plan(false, false, false, false, false) == SV_START_SERVE;
+    assert sv_start_plan(false, false, false, false, true) == SV_START_SERVE;
+    assert sv_start_plan(false, false, false, true, false) == SV_START_SERVE;
+    assert sv_start_plan(false, false, false, true, true) == SV_START_SERVE;
+    assert sv_start_plan(false, false, true, false, false) == SV_START_SERVE;
+    assert sv_start_plan(false, false, true, false, true) == SV_START_SERVE;
+    assert sv_start_plan(false, false, true, true, false) == SV_START_SERVE;
+    assert sv_start_plan(false, false, true, true, true) == SV_START_SERVE;
+    assert sv_start_plan(false, true, false, false, false) == SV_START_HANDOVER;
+    assert sv_start_plan(false, true, false, false, true) == SV_START_REFUSE_PLACE;
+    assert sv_start_plan(false, true, false, true, false) == SV_START_SERVE;
+    assert sv_start_plan(false, true, false, true, true) == SV_START_SERVE;
+    assert sv_start_plan(false, true, true, false, false) == SV_START_SERVE;
+    assert sv_start_plan(false, true, true, false, true) == SV_START_SERVE;
+    assert sv_start_plan(false, true, true, true, false) == SV_START_SERVE;
+    assert sv_start_plan(false, true, true, true, true) == SV_START_SERVE;
+    assert sv_start_plan(true, false, false, false, false) == SV_START_SERVE;
+    assert sv_start_plan(true, false, false, false, true) == SV_START_SERVE;
+    assert sv_start_plan(true, false, false, true, false) == SV_START_SERVE;
+    assert sv_start_plan(true, false, false, true, true) == SV_START_SERVE;
+    assert sv_start_plan(true, false, true, false, false) == SV_START_SERVE;
+    assert sv_start_plan(true, false, true, false, true) == SV_START_SERVE;
+    assert sv_start_plan(true, false, true, true, false) == SV_START_SERVE;
+    assert sv_start_plan(true, false, true, true, true) == SV_START_SERVE;
+    assert sv_start_plan(true, true, false, false, false) == SV_START_SERVE;
+    assert sv_start_plan(true, true, false, false, true) == SV_START_SERVE;
+    assert sv_start_plan(true, true, false, true, false) == SV_START_SERVE;
+    assert sv_start_plan(true, true, false, true, true) == SV_START_SERVE;
+    assert sv_start_plan(true, true, true, false, false) == SV_START_SERVE;
+    assert sv_start_plan(true, true, true, false, true) == SV_START_SERVE;
+    assert sv_start_plan(true, true, true, true, false) == SV_START_SERVE;
+    assert sv_start_plan(true, true, true, true, true) == SV_START_SERVE;
+    // sv_busy_is_notice
+    assert sv_busy_is_notice(SV_START_HANDOVER) == true;
+    assert sv_busy_is_notice(SV_START_SERVE) == false;
+    assert sv_busy_is_notice(SV_START_REFUSE_PLACE) == false;
+    assert sv_busy_is_notice(9) == false;
+    // sv_handover_step: pid is self wins, also when the job reads as not loaded
+    assert sv_handover_step(true, true) == SV_HO_SERVE;
+    assert sv_handover_step(false, true) == SV_HO_SERVE;
+    assert sv_handover_step(true, false) == SV_HO_BOOTOUT_THEN_BOOTSTRAP;
+    assert sv_handover_step(false, false) == SV_HO_BOOTSTRAP;
+    // sv_handover_done
+    assert sv_handover_done(true, true) == true;
+    assert sv_handover_done(true, false) == false;
+    assert sv_handover_done(false, true) == false;
+    assert sv_handover_done(false, false) == false;
+    // sv_bad_place
+    assert sv_bad_place(false, false) == false;
+    assert sv_bad_place(true, false) == true;
+    assert sv_bad_place(false, true) == true;
+    assert sv_bad_place(true, true) == true;
+    assert SV_START_SERVE == 0;
+    assert SV_START_HANDOVER == 1;
+    assert SV_START_REFUSE_PLACE == 2;
+}
+
+test sv_icon_and_activity {
+    assert SV_ACTIVE_GRACE_SEC == 75;
+    assert sv_proxy_active(1, false, 1000) == true;
+    assert sv_proxy_active(2, true, 75) == true;
+    assert sv_proxy_active(0, false, 0) == false;
+    assert sv_proxy_active(0, false, 74) == false;
+    assert sv_proxy_active(0, true, 0) == true;
+    assert sv_proxy_active(0, true, 74) == true;
+    assert sv_proxy_active(0, true, 75) == false;
+    assert sv_proxy_active(0, true, 76) == false;
+    assert sv_proxy_active(0, true, 1000) == false;
+
+    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_IDLE;
+    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_ACTIVE;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_NONE;
+    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE;
 }

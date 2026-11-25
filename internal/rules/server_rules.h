@@ -33,6 +33,16 @@
 #define SV_TITLE_NO 0
 #define SV_TITLE_OK 1
 #define SV_TITLE_OFF 2
+#define SV_ICON_NONE 0
+#define SV_ICON_IDLE 1
+#define SV_ICON_ACTIVE 2
+#define SV_ACTIVE_GRACE_SEC 75
+#define SV_START_SERVE 0
+#define SV_START_HANDOVER 1
+#define SV_START_REFUSE_PLACE 2
+#define SV_HO_SERVE 0
+#define SV_HO_BOOTSTRAP 1
+#define SV_HO_BOOTOUT_THEN_BOOTSTRAP 2
 
 /* -------------------------------------------------------
    Function prototypes
@@ -44,10 +54,17 @@ bool sv_show_disable(uint32_t mode);
 bool sv_show_enable(uint32_t mode);
 bool sv_exits(uint32_t action);
 uint32_t sv_title(uint32_t mode, uint32_t ts);
+bool sv_proxy_active(uint32_t open_conns, bool has_activity, uint32_t since_last_sec);
+uint32_t sv_icon(uint32_t mode, uint32_t ts, bool active);
 uint32_t sv_status(uint32_t mode, uint32_t ts);
 bool sv_show_login(uint32_t mode, uint32_t ts);
 bool sv_writes_agent(bool in_bundle, bool no_system);
 bool sv_quit_unloads_agent(bool in_bundle, bool no_system);
+bool sv_bad_place(bool translocated, bool read_only);
+uint32_t sv_start_plan(bool env_is_label, bool in_bundle, bool no_system, bool dev_flags, bool bad_place);
+bool sv_busy_is_notice(uint32_t plan);
+uint32_t sv_handover_step(bool job_loaded, bool job_pid_is_self);
+bool sv_handover_done(bool bootstrap_ok, bool job_runs);
 
 /* -------------------------------------------------------
    Function implementations
@@ -89,6 +106,26 @@ uint32_t sv_title(uint32_t mode, uint32_t ts) {
     return SV_TITLE_NO;
 }
 
+bool sv_proxy_active(uint32_t open_conns, bool has_activity, uint32_t since_last_sec) {
+    if ((open_conns > 0)) {
+        return true;
+    }
+    if ((has_activity && (since_last_sec < SV_ACTIVE_GRACE_SEC))) {
+        return true;
+    }
+    return false;
+}
+
+uint32_t sv_icon(uint32_t mode, uint32_t ts, bool active) {
+    if ((sv_title(mode, ts) != SV_TITLE_OK)) {
+        return SV_ICON_NONE;
+    }
+    if (active) {
+        return SV_ICON_ACTIVE;
+    }
+    return SV_ICON_IDLE;
+}
+
 uint32_t sv_status(uint32_t mode, uint32_t ts) {
     if ((mode != SV_MODE_ON)) {
         return SV_ST_OFF;
@@ -106,6 +143,41 @@ bool sv_writes_agent(bool in_bundle, bool no_system) {
 
 bool sv_quit_unloads_agent(bool in_bundle, bool no_system) {
     return sv_writes_agent(in_bundle, no_system);
+}
+
+bool sv_bad_place(bool translocated, bool read_only) {
+    return (translocated || read_only);
+}
+
+uint32_t sv_start_plan(bool env_is_label, bool in_bundle, bool no_system, bool dev_flags, bool bad_place) {
+    if (env_is_label) {
+        return SV_START_SERVE;
+    }
+    if ((((in_bundle == false) || no_system) || dev_flags)) {
+        return SV_START_SERVE;
+    }
+    if (bad_place) {
+        return SV_START_REFUSE_PLACE;
+    }
+    return SV_START_HANDOVER;
+}
+
+bool sv_busy_is_notice(uint32_t plan) {
+    return (plan == SV_START_HANDOVER);
+}
+
+uint32_t sv_handover_step(bool job_loaded, bool job_pid_is_self) {
+    if (job_pid_is_self) {
+        return SV_HO_SERVE;
+    }
+    if (job_loaded) {
+        return SV_HO_BOOTOUT_THEN_BOOTSTRAP;
+    }
+    return SV_HO_BOOTSTRAP;
+}
+
+bool sv_handover_done(bool bootstrap_ok, bool job_runs) {
+    return (bootstrap_ok && job_runs);
 }
 
 /* -------------------------------------------------------
@@ -163,6 +235,84 @@ void test_sv_agent_rules(void) {
     assert((sv_quit_unloads_agent(false, true) == false));
 }
 
+void test_sv_start_rules(void) {
+    assert((sv_start_plan(false, false, false, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, false, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, false, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, false, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, true, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, true, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, true, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, false, true, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, false, false, false) == SV_START_HANDOVER));
+    assert((sv_start_plan(false, true, false, false, true) == SV_START_REFUSE_PLACE));
+    assert((sv_start_plan(false, true, false, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, false, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, true, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, true, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, true, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(false, true, true, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, false, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, false, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, false, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, false, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, true, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, true, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, true, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, false, true, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, false, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, false, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, false, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, false, true, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, true, false, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, true, false, true) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, true, true, false) == SV_START_SERVE));
+    assert((sv_start_plan(true, true, true, true, true) == SV_START_SERVE));
+    assert((sv_busy_is_notice(SV_START_HANDOVER) == true));
+    assert((sv_busy_is_notice(SV_START_SERVE) == false));
+    assert((sv_busy_is_notice(SV_START_REFUSE_PLACE) == false));
+    assert((sv_busy_is_notice(9) == false));
+    assert((sv_handover_step(true, true) == SV_HO_SERVE));
+    assert((sv_handover_step(false, true) == SV_HO_SERVE));
+    assert((sv_handover_step(true, false) == SV_HO_BOOTOUT_THEN_BOOTSTRAP));
+    assert((sv_handover_step(false, false) == SV_HO_BOOTSTRAP));
+    assert((sv_handover_done(true, true) == true));
+    assert((sv_handover_done(true, false) == false));
+    assert((sv_handover_done(false, true) == false));
+    assert((sv_handover_done(false, false) == false));
+    assert((sv_bad_place(false, false) == false));
+    assert((sv_bad_place(true, false) == true));
+    assert((sv_bad_place(false, true) == true));
+    assert((sv_bad_place(true, true) == true));
+    assert((SV_START_SERVE == 0));
+    assert((SV_START_HANDOVER == 1));
+    assert((SV_START_REFUSE_PLACE == 2));
+}
+
+void test_sv_icon_and_activity(void) {
+    assert((SV_ACTIVE_GRACE_SEC == 75));
+    assert((sv_proxy_active(1, false, 1000) == true));
+    assert((sv_proxy_active(2, true, 75) == true));
+    assert((sv_proxy_active(0, false, 0) == false));
+    assert((sv_proxy_active(0, false, 74) == false));
+    assert((sv_proxy_active(0, true, 0) == true));
+    assert((sv_proxy_active(0, true, 74) == true));
+    assert((sv_proxy_active(0, true, 75) == false));
+    assert((sv_proxy_active(0, true, 76) == false));
+    assert((sv_proxy_active(0, true, 1000) == false));
+    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_IDLE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_ACTIVE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_NONE));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -174,7 +324,9 @@ int main(void) {
     test_sv_mode_machine();
     test_sv_menu_view();
     test_sv_agent_rules();
-    printf("All %d tests passed.\n", 3);
+    test_sv_start_rules();
+    test_sv_icon_and_activity();
+    printf("All %d tests passed.\n", 5);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

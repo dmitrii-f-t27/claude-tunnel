@@ -251,6 +251,24 @@ func ClientDisableQuits(allowed, undoOK bool) bool {
 	return bool(C.cl_disable_quits(C.bool(allowed), C.bool(undoOK)))
 }
 
+// ClientBadPlace reports whether the client runs from a bad place: a
+// translocated path, or a bundle on a read-only volume.
+func ClientBadPlace(translocated, inBundle, readOnly bool) bool {
+	return bool(C.cl_bad_place(C.bool(translocated), C.bool(inBundle), C.bool(readOnly)))
+}
+
+// ClientDialPeer reports whether the client dials the server peer found by
+// its hostname instead of the address from source.
+func ClientDialPeer(source int, peerFound bool) bool {
+	return bool(C.cl_dial_peer(C.uint32_t(source), C.bool(peerFound)))
+}
+
+// ClientPrefers reports whether a candidate server peer replaces the best
+// one so far.
+func ClientPrefers(candOnline, bestOnline bool) bool {
+	return bool(C.cl_prefers(C.bool(candOnline), C.bool(bestOnline)))
+}
+
 // ---------------------------------------------------------------- server
 
 // Server modes and menu actions.
@@ -276,6 +294,22 @@ const (
 	TitleNo  uint32 = C.SV_TITLE_NO
 	TitleOK  uint32 = C.SV_TITLE_OK
 	TitleOff uint32 = C.SV_TITLE_OFF
+
+	IconNone             uint32 = C.SV_ICON_NONE
+	IconIdle             uint32 = C.SV_ICON_IDLE
+	IconActive           uint32 = C.SV_ICON_ACTIVE
+	ServerActiveGraceSec uint32 = C.SV_ACTIVE_GRACE_SEC
+)
+
+// Server start plans and hand-over steps.
+const (
+	StartServe       uint32 = C.SV_START_SERVE
+	StartHandover    uint32 = C.SV_START_HANDOVER
+	StartRefusePlace uint32 = C.SV_START_REFUSE_PLACE
+
+	HandoverServe                uint32 = C.SV_HO_SERVE
+	HandoverBootstrap            uint32 = C.SV_HO_BOOTSTRAP
+	HandoverBootoutThenBootstrap uint32 = C.SV_HO_BOOTOUT_THEN_BOOTSTRAP
 )
 
 // ServerNextMode is the mode after a menu action.
@@ -308,6 +342,18 @@ func ServerTitle(mode, ts uint32) uint32 {
 	return uint32(C.sv_title(C.uint32_t(mode), C.uint32_t(ts)))
 }
 
+// ServerProxyActive reports whether the server proxy is active: either
+// openConns > 0 or hasActivity with sinceLastSec < ServerActiveGraceSec.
+func ServerProxyActive(openConns uint32, hasActivity bool, sinceLastSec uint32) bool {
+	return bool(C.sv_proxy_active(C.uint32_t(openConns), C.bool(hasActivity), C.uint32_t(sinceLastSec)))
+}
+
+// ServerIcon is the server menu-bar icon code: IconNone, IconIdle or
+// IconActive.
+func ServerIcon(mode, ts uint32, active bool) uint32 {
+	return uint32(C.sv_icon(C.uint32_t(mode), C.uint32_t(ts), C.bool(active)))
+}
+
 // ServerStatus is the server status code: StatusOff, or the tailnet state.
 func ServerStatus(mode, ts uint32) uint32 {
 	return uint32(C.sv_status(C.uint32_t(mode), C.uint32_t(ts)))
@@ -326,4 +372,32 @@ func ServerWritesAgent(inBundle, noSystem bool) bool {
 // ServerQuitUnloadsAgent reports whether "Выход" unloads the launchd job.
 func ServerQuitUnloadsAgent(inBundle, noSystem bool) bool {
 	return bool(C.sv_quit_unloads_agent(C.bool(inBundle), C.bool(noSystem)))
+}
+
+// ServerBadPlace reports whether the server runs from a bad place: a
+// translocated path or a read-only volume.
+func ServerBadPlace(translocated, readOnly bool) bool {
+	return bool(C.sv_bad_place(C.bool(translocated), C.bool(readOnly)))
+}
+
+// ServerStartPlan is the start plan: StartServe, StartHandover or
+// StartRefusePlace.
+func ServerStartPlan(envIsLabel, inBundle, noSystem, devFlags, badPlace bool) uint32 {
+	return uint32(C.sv_start_plan(C.bool(envIsLabel), C.bool(inBundle), C.bool(noSystem), C.bool(devFlags), C.bool(badPlace)))
+}
+
+// ServerBusyIsNotice reports whether a busy lock is shown as a calm notice
+// for plan.
+func ServerBusyIsNotice(plan uint32) bool {
+	return bool(C.sv_busy_is_notice(C.uint32_t(plan)))
+}
+
+// ServerHandoverStep is the hand-over step for the state of the loaded job.
+func ServerHandoverStep(jobLoaded, jobPIDIsSelf bool) uint32 {
+	return uint32(C.sv_handover_step(C.bool(jobLoaded), C.bool(jobPIDIsSelf)))
+}
+
+// ServerHandoverDone reports whether the hand-over to launchd is done.
+func ServerHandoverDone(bootstrapOK, jobRuns bool) bool {
+	return bool(C.sv_handover_done(C.bool(bootstrapOK), C.bool(jobRuns)))
 }

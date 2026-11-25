@@ -205,6 +205,7 @@ type client struct {
 	allowed    bool
 	seeded     bool
 	serverAddr string
+	addrSource int // rules.Addr*
 	stateDir   string
 	logPath    string
 	reportPath string
@@ -250,7 +251,8 @@ func (c *client) collect(ctx context.Context) checkResult {
 	}
 	r.State, r.AuthURL, r.SelfIP = state, authURL, selfIP
 	if peers, err := c.tun.peers(ctx); err == nil {
-		r.Server = findServer(peers, c.serverAddr)
+		// Describe the server that is dialed.
+		r.Server = findServer(peers, dialAddr(c.addrSource, c.serverAddr, peers))
 	}
 
 	if state == "Running" {
@@ -428,7 +430,7 @@ func runClient(o options, exe string) int {
 		mayStart: func() bool {
 			return hostAllowed(res, func() (string, error) { return hostguard.ID(hostguard.RunIoreg) })
 		},
-		translocated: isTranslocated(exe),
+		translocated: rules.ClientBadPlace(isTranslocated(exe), inBundle(exe), readOnlyVolume(exe)),
 		ready: func() error {
 			logger = newLogger("client", o.headless)
 			tun.logf = logger.Printf
@@ -507,13 +509,23 @@ func runClient(o options, exe string) int {
 	if !allowed {
 		logger.Printf("client: system changes disabled (-no-system, %s, server machine or translocated)", config.NoSystemEnv)
 	}
-	serverAddr := pickServerAddr(o, res)
+	serverAddr, addrSource := pickServerAddr(o, res)
 	logger.Printf("client: version %s (%s), state dir %s, server %s, proxy %s, PAC %s, seeded %v",
 		version, buildDate, stateDir, serverAddr, config.ClientProxyAddr, config.PACURL, exists(seedFile))
 
 	go func() {
 		err := (&forward.Forwarder{
-			Dial: func(ctx context.Context) (net.Conn, error) { return tun.dial(ctx, serverAddr) },
+			Dial: func(ctx context.Context) (net.Conn, error) {
+				addr := serverAddr
+				// The peers matter only when a found server peer would be
+				// dialed (the default address); a failed read keeps serverAddr.
+				if rules.ClientDialPeer(addrSource, true) {
+					if peers, err := tun.peers(ctx); err == nil {
+						addr = dialAddr(addrSource, serverAddr, peers)
+					}
+				}
+				return tun.dial(ctx, addr)
+			},
 			Logf: logger.Printf,
 		}).Serve(fl)
 		logger.Printf("client: forwarder stopped: %v", err)
@@ -537,6 +549,7 @@ func runClient(o options, exe string) int {
 		allowed:    allowed,
 		seeded:     exists(seedFile),
 		serverAddr: serverAddr,
+		addrSource: addrSource,
 		stateDir:   stateDir,
 		logPath:    filepath.Join(config.LogDir(home), "client.log"),
 		reportPath: filepath.Join(config.LogDir(home), "report.txt"),
