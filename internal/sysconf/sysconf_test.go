@@ -8,6 +8,8 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+
+	"claude-tunnel/internal/appcfg"
 )
 
 const goldenAnchor = `block return out quick inet from any to 160.79.104.0/23
@@ -44,6 +46,10 @@ const goldenAgent = `<?xml version="1.0" encoding="UTF-8"?>
 		<string>-x</string>
 		<string>a&amp;b&lt;c&gt;</string>
 	</array>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>RunAtLoad</key>
 	<true/>
 </dict>
@@ -579,6 +585,57 @@ func TestPathsMustBeAbsolute(t *testing.T) {
 	if len(f.calls) != 0 {
 		t.Fatalf("commands ran: %q", f.calls)
 	}
+
+	p2, _ := testPaths(t)
+	p2.CodexConfig = "relative/config.toml"
+	if err := Undo(f, p2); err == nil {
+		t.Fatal("relative CodexConfig accepted")
+	}
+	p3, _ := testPaths(t)
+	p3.GeminiEnv = "relative/.env"
+	if err := Undo(f, p3); err == nil {
+		t.Fatal("relative GeminiEnv accepted")
+	}
+}
+
+func TestUndoRestoresCodexAndGemini(t *testing.T) {
+	p, tmp := testPaths(t)
+	home := filepath.Join(tmp, "home")
+	p.CodexConfig = filepath.Join(home, ".codex", "config.toml")
+	p.GeminiEnv = filepath.Join(home, ".gemini", ".env")
+	_ = os.MkdirAll(filepath.Dir(p.CodexConfig), 0o700)
+	_ = os.MkdirAll(filepath.Dir(p.GeminiEnv), 0o700)
+	const codexOrig = "model = \"o3\"\n"
+	const geminiOrig = "GEMINI_API_KEY=abc\n"
+	if err := os.WriteFile(p.CodexConfig, []byte(codexOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.GeminiEnv, []byte(geminiOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFake(t)
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := appcfg.ApplyCodex(p.CodexConfig, p.BackupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := appcfg.ApplyGemini(p.GeminiEnv, "http://127.0.0.1:17890", p.BackupDir); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := Undo(f, p); err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	gotCodex, _ := os.ReadFile(p.CodexConfig)
+	if string(gotCodex) != codexOrig {
+		t.Fatalf("CodexConfig not restored: %q", gotCodex)
+	}
+	gotGemini, _ := os.ReadFile(p.GeminiEnv)
+	if string(gotGemini) != geminiOrig {
+		t.Fatalf("GeminiEnv not restored: %q", gotGemini)
+	}
 }
 
 const goldenServerAgent = `<?xml version="1.0" encoding="UTF-8"?>
@@ -599,6 +656,10 @@ const goldenServerAgent = `<?xml version="1.0" encoding="UTF-8"?>
 			<true/>
 		</dict>
 	</dict>
+	<key>LimitLoadToSessionType</key>
+	<string>Aqua</string>
+	<key>ProcessType</key>
+	<string>Interactive</string>
 	<key>RunAtLoad</key>
 	<true/>
 </dict>
@@ -611,5 +672,8 @@ func TestGoldenServerAgent(t *testing.T) {
 	diff(t, "server agent plist", got, goldenServerAgent)
 	if strings.Contains(got, "/bin/sh") || strings.Contains(got, "SuccessfulExit") {
 		t.Fatal("server agent must exec the binary directly and keep alive by PathState")
+	}
+	if strings.Contains(goldenDaemon, "LimitLoadToSessionType") || strings.Contains(goldenDaemon, "ProcessType") {
+		t.Fatal("daemon plist must not include agent session keys")
 	}
 }

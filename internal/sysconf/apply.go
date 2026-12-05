@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"testing"
 
+	"claude-tunnel/internal/appcfg"
 	"claude-tunnel/internal/claudecfg"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/rules"
@@ -57,6 +58,8 @@ func NewRealRunner() (Runner, error) {
 // of them into a temp dir.
 type Paths struct {
 	Settings       string // ~/.claude/settings.json
+	CodexConfig    string // ~/.codex/config.toml (optional)
+	GeminiEnv      string // ~/.gemini/.env (optional)
 	StateDir       string // client state dir; also holds the root scripts while they run
 	BackupDir      string // StateDir/backup
 	Installed      string // StateDir/installed.json
@@ -89,6 +92,8 @@ func RealPaths(stateDir string) (Paths, error) {
 	}
 	return Paths{
 		Settings:       config.ClaudeSettingsPath(home),
+		CodexConfig:    config.CodexConfigPath(home),
+		GeminiEnv:      config.GeminiEnvPath(home),
 		StateDir:       stateDir,
 		BackupDir:      filepath.Join(stateDir, "backup"),
 		Installed:      filepath.Join(stateDir, "installed.json"),
@@ -107,6 +112,14 @@ func (p Paths) check() error {
 		"ServerStateDir": p.ServerStateDir, "AnchorFile": p.AnchorFile, "DaemonPlist": p.DaemonPlist,
 	} {
 		if !filepath.IsAbs(v) {
+			return fmt.Errorf("sysconf: path %s is not absolute: %q", name, v)
+		}
+	}
+	for name, v := range map[string]string{
+		"CodexConfig": p.CodexConfig,
+		"GeminiEnv":   p.GeminiEnv,
+	} {
+		if v != "" && !filepath.IsAbs(v) {
 			return fmt.Errorf("sysconf: path %s is not absolute: %q", name, v)
 		}
 	}
@@ -294,6 +307,16 @@ func Undo(r Runner, p Paths) error {
 	}
 	if err := claudecfg.Restore(p.Settings, p.BackupDir); err != nil {
 		return err
+	}
+	if p.CodexConfig != "" {
+		if err := appcfg.RestoreCodex(p.CodexConfig, p.BackupDir); err != nil {
+			return err
+		}
+	}
+	if p.GeminiEnv != "" {
+		if err := appcfg.RestoreGemini(p.GeminiEnv, p.BackupDir); err != nil {
+			return err
+		}
 	}
 	for _, f := range []string{p.AgentPlist, p.Installed, proxiesPath} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, fs.ErrNotExist) {

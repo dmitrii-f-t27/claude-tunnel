@@ -51,8 +51,13 @@ func TestCheckIcons(t *testing.T) {
 
 func TestHeadlessSetIconConcurrent(t *testing.T) {
 	h := Headless(Spec{
-		Title: "CTS",
-		Lines: []string{"l0", "l1"},
+		Title:         "CTS",
+		Lines:         []string{"l0", "l1"},
+		TogglesHeader: "Apps:",
+		Toggles: []Toggle{
+			{Title: "Chrome", Checked: false},
+			{Title: "Claude", Checked: true},
+		},
 		Actions: []Action{
 			{Title: "a0"},
 		},
@@ -69,6 +74,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 				h.SetTitle("t")
 				h.SetLine(0, "x")
 				h.SetActionVisible(0, i%2 == 0)
+				h.SetToggleChecked(i%2, (id+i)%2 == 0)
 			}
 		}(g)
 	}

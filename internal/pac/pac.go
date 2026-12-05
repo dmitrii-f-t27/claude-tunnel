@@ -1,7 +1,10 @@
 // Package pac builds and serves the proxy auto-config file.
 //
 // Claude hosts get only "PROXY <addr>", with no DIRECT fallback, so they
-// fail closed when the local proxy is down. Every other host is DIRECT.
+// fail closed when the local proxy is down. Non-HTTPS/WSS schemes, local
+// hostnames, and private/loopback IP literals go DIRECT. All other public
+// HTTPS/WSS hosts get "PROXY <addr>; DIRECT" so the local forwarder can
+// route per-app traffic selectively.
 package pac
 
 import (
@@ -31,9 +34,42 @@ func Text(proxyAddr string, domains []string) string {
 	if (%s) {
 		return "PROXY %s";
 	}
-	return "DIRECT";
+	var scheme = url.substring(0, 6).toLowerCase();
+	if (scheme != "https:" && url.substring(0, 4).toLowerCase() != "wss:") {
+		return "DIRECT";
+	}
+	if (isPlainHostName(host) || host == "localhost" ||
+	    dnsDomainIs(host, ".localhost") ||
+	    dnsDomainIs(host, ".local") ||
+	    dnsDomainIs(host, ".ts.net")) {
+		return "DIRECT";
+	}
+	var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(host);
+	if (m) {
+		var a = parseInt(m[1], 10);
+		var b = parseInt(m[2], 10);
+		if (a == 0 || a == 10 || a == 127 ||
+		    (a == 169 && b == 254) ||
+		    (a == 192 && b == 168) ||
+		    (a == 172 && b >= 16 && b <= 31) ||
+		    (a == 100 && b >= 64 && b <= 127)) {
+			return "DIRECT";
+		}
+	}
+	var h6 = host;
+	if (h6.length >= 2 && h6.charAt(0) == "[" && h6.charAt(h6.length - 1) == "]") {
+		h6 = h6.substring(1, h6.length - 1);
+	}
+	if (h6.indexOf(":") >= 0 &&
+	    (h6 == "::1" || h6 == "::" ||
+	     h6.substring(0, 2) == "fc" ||
+	     h6.substring(0, 2) == "fd" ||
+	     h6.substring(0, 5) == "fe80:")) {
+		return "DIRECT";
+	}
+	return "PROXY %s; DIRECT";
 }
-`, strings.Join(cond, " ||\n\t    "), proxyAddr)
+`, strings.Join(cond, " ||\n\t    "), proxyAddr, proxyAddr)
 }
 
 // Match reports whether host is a Claude host, by the same rule as the
@@ -58,6 +94,7 @@ func Handler(proxyAddr string, domains []string) http.Handler {
 			return
 		}
 		w.Header().Set("Content-Type", ContentType)
+		w.Header().Set("Cache-Control", "no-store")
 		if r.Method == http.MethodHead {
 			return
 		}

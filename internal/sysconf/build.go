@@ -98,19 +98,21 @@ func DaemonPlist(anchorPath string) string {
 	return plist(config.DaemonLabel, []string{"/bin/sh", "-c", cmd}, "")
 }
 
+const agentSessionKeys = "\t<key>LimitLoadToSessionType</key>\n\t<string>Aqua</string>\n" +
+	"\t<key>ProcessType</key>\n\t<string>Interactive</string>\n"
+
 // AgentPlist returns a login LaunchAgent plist that runs exePath with args.
 func AgentPlist(label, exePath string, args []string) string {
-	return plist(label, append([]string{exePath}, args...), "")
+	return plist(label, append([]string{exePath}, args...), agentSessionKeys)
 }
 
 // KeepAliveAgentPlist returns a login LaunchAgent plist that runs exePath
 // directly (no shell) and keeps it running while exePath exists: launchd
-// restarts it after any exit, and starts it when the disk holding it
-// appears.
+// restarts it after any exit.
 func KeepAliveAgentPlist(label, exePath string) string {
 	extra := "\t<key>KeepAlive</key>\n\t<dict>\n\t\t<key>PathState</key>\n\t\t<dict>\n" +
 		fmt.Sprintf("\t\t\t<key>%s</key>\n\t\t\t<true/>\n", xmlText(exePath)) +
-		"\t\t</dict>\n\t</dict>\n"
+		"\t\t</dict>\n\t</dict>\n" + agentSessionKeys
 	return plist(label, []string{exePath}, extra)
 }
 

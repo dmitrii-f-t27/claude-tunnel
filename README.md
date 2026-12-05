@@ -15,10 +15,15 @@ macOS menu-bar programs built from one Go binary:
 
 ## Fail-closed design
 
-- Claude Code gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.claude/settings.json`.
+- Claude Code gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.claude/settings.json`. When `~/.codex` or `~/.gemini` already exist, Codex CLI gets `respect_system_proxy = true` in `~/.codex/config.toml` (`[features]`) and Gemini CLI gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.gemini/.env` according to their menu checkboxes; «Выключить» / `-uninstall` restores all modified configs.
 - Every network service gets the PAC file. Claude hosts (`claude.ai`, `claude.com`,
   `anthropic.com` and their subdomains) get only `PROXY 127.0.0.1:17890`, with no `DIRECT`
-  fallback: when the tunnel is down they fail instead of going direct.
+  fallback: when the tunnel is down they fail instead of going direct. Non-HTTPS/WSS schemes,
+  local hostnames (`.localhost`, `.local`, `.ts.net`, `localhost`, plain hostnames), and
+  loopback/private/CGNAT/link-local IP literals go `DIRECT` without calling `dnsResolve()`.
+  Other public HTTPS/WSS hosts get `PROXY 127.0.0.1:17890; DIRECT`, and the local forwarder
+  decides per connection whether to send traffic through the tunnel (strictly fail-closed) or
+  dial directly (validating targets against private/SSRF ranges).
 - A pf anchor, loaded at boot by a LaunchDaemon, blocks direct connections to the Anthropic
   address ranges.
 - The client refuses to change the system on the server Mac, and a client bundle that
@@ -38,7 +43,7 @@ The decisions of the app are written in t27 specs in `specs/`:
 |---|---|
 | `proxy_rules.t27` | CONNECT verdicts (method, host, port 443, after resolve, after dial) and the address classes: which IPv4 and IPv6 addresses may be dialed; the listen port 8443 |
 | `pac_rules.t27` | the Claude domain list the PAC file is built from; a reference host rule that the tests use |
-| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first); the local ports 17890 and 17891 |
+| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision; the local ports 17890 and 17891 |
 | `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done |
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
@@ -50,8 +55,7 @@ the rules. `specs/T27C_PIN` names the `t27c` the C was generated with.
 What stays in Go:
 
 - I/O and its ordering: tsnet, sockets, HTTP, the accept-retry backoff.
-- Text parsing and building: `networksetup`, `ioreg`, plists, shell scripts, the report and
-  its redaction, JSON settings.
+- Text parsing and building: `networksetup`, `ioreg`, `netstat`/`ps` localhost socket process identification, plists, shell scripts, the report and its redaction, JSON settings, TOML/dotenv per-app configuration, and persistent `apps.json` bitmask state.
 - Peer lookup (`findServer`, `defaultServerPeer`) and the launchctl calls of the hand-over.
 - The Russian texts of the menus and dialogs.
 - The PAC JavaScript text, with its host rule, built from the t27 domain list.
@@ -83,7 +87,7 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.5.0 bash scripts/build.sh
+VERSION=0.6.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 ```
 
@@ -92,9 +96,9 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.5.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.6.0 bash scripts/build.sh
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.5.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.6.0.dmg
 ```
 
 The client is universal (arm64 and x86_64), the server arm64; both are signed ad hoc.
@@ -103,6 +107,7 @@ The client is universal (arm64 and x86_64), the server arm64; both are signed ad
 
 Client (`Claude: OK` / `Claude: НЕТ`):
 
+- «Через туннель:» checkboxes — per-app routing persisted in `apps.json` (`Antigravity`, `Claude`, `Codex`, `ChatGPT`, `Gemini` enabled by default; `Google Chrome` opt-in off by default, sending Chrome's AI domains when off and all HTTPS/WSS Chrome traffic when on). Self-checks always tunnel.
 - «Переподключить» — restart the tailnet node.
 - «Проверить» — run every check now.
 - «Скопировать отчёт» — copy a report without keys or passwords.

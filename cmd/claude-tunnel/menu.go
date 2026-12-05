@@ -40,6 +40,29 @@ const (
 	actQuit
 )
 
+// Client menu app toggles. Order must match clientToggles.
+const (
+	togChrome = iota
+	togAntigravity
+	togClaude
+	togCodex
+	togChatGPT
+	togGemini
+	numToggles
+)
+
+var clientToggles = []struct {
+	title string
+	bit   uint32
+}{
+	{title: "Google Chrome", bit: rules.AppChrome},
+	{title: "Antigravity", bit: rules.AppAntigravity},
+	{title: "Claude", bit: rules.AppClaude},
+	{title: "Codex", bit: rules.AppCodex},
+	{title: "ChatGPT", bit: rules.AppChatGPT},
+	{title: "Gemini", bit: rules.AppGemini},
+}
+
 // Server menu actions.
 const (
 	srvActDisable = iota
@@ -194,8 +217,21 @@ func viewOf(r checkResult) menuView {
 	return v
 }
 
-// clientSpec is the client menu. Order must match the act* constants.
-func clientSpec(reconnect, check, copyReport, install, undo, quit func()) ui.Spec {
+// clientSpec is the client menu. Order must match the act* and tog* constants.
+func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyReport, install, undo, quit func()) ui.Spec {
+	toggles := make([]ui.Toggle, len(clientToggles))
+	for i, d := range clientToggles {
+		idx := i
+		toggles[i] = ui.Toggle{
+			Title:   d.title,
+			Checked: initialMask&d.bit != 0,
+			Fn: func() {
+				if toggle != nil {
+					toggle(idx)
+				}
+			},
+		}
+	}
 	return ui.Spec{
 		Title: titleNo,
 		Lines: []string{
@@ -207,6 +243,8 @@ func clientSpec(reconnect, check, copyReport, install, undo, quit func()) ui.Spe
 			"Сервер дома: проверка…",
 			"",
 		},
+		TogglesHeader: "Через туннель:",
+		Toggles:       toggles,
 		Actions: []ui.Action{
 			{Title: "Переподключить", Fn: reconnect},
 			{Title: "Проверить", Fn: check},

@@ -1,0 +1,96 @@
+# RULES.md — Правила разработки и инварианты Claude Tunnel
+
+Этот файл задаёт рабочий цикл и инженерные ограничения проекта. Он входит в публичный экспорт (`scripts/export-public.sh`), поэтому должен оставаться строго обезличенным.
+
+---
+
+## 1. Протокол Karpathy-Loop-Graph
+
+1. **Check-first**: до любых правок запускай исполняемую проверку, которая реально может упасть для целевого юнита:
+   - правила t27: `T27C=/path/to/t27c bash scripts/gen-rules.sh --check`
+   - Go-код и тесты: `go test -p 1 -count=1 -race ./<package>`
+   - публичная гигиена: `bash scripts/scrub-check.sh --self-test && bash scripts/export-public.sh --check`
+2. **Split & Parallel**: дели задачи на независимые юниты и выполняй несвязанные проверки параллельно:
+   - `specs/*.t27` и `internal/rules`
+   - Go-логика прокси, сервера и клиента (`internal/proxy`, `internal/forward`, `internal/pac`, `internal/sysconf`, `cmd/claude-tunnel`)
+   - macOS tray/UI (`internal/ui`)
+   - `scrub-check` и публичный экспорт (`scripts/scrub-check.sh`, `scripts/export-public.sh`)
+   - Тяжёлые сборки `.app` и `.dmg` (`scripts/build.sh`, `scripts/verify-bundle.sh`, `scripts/make-dmg.sh`) выполняй **строго последовательно (по одной)** и на **локальном APFS** (см. ниже).
+3. **Targeted retry**: при сбое чини и перепрогоняй только упавший юнит (`go test -p 1 -count=1 -race ./<pkg>` или `scripts/gen-rules.sh --check`), и только после его прохождения запускай полный локальный `Check`.
+4. **Автообновление `RULES.md`**: каждую новую реальную граблю (macOS, `launchd`, `.dmg`, `pf`, `systray`, утечку в `scrub-check`) фиксируй коротким правилом в этом файле в том же изменении (строго в обезличенном виде).
+5. **Irreversible gates (`needs you`)**: любые необратимые, системные на хосте или внешние действия выполняй только после явного подтверждения владельца (см. раздел 4).
+
+---
+
+## 2. Инварианты проекта и зафиксированные грабли
+
+### Решения на t27, ввод-вывод в Go
+- Вся логика решений живёт в `specs/*.t27` (строго ASCII) → компилируется через `scripts/gen-rules.sh` в `internal/rules/*.h` и `internal/rules/SPECS.sha256`.
+- `TestManifest` и `TestSpecSelfTests` (в `internal/rules/rules_test.go`) проверяют соответствие хэшей в `SPECS.sha256` и прогоняют встроенные C-тесты каждой спеки через `cc`.
+- `internal/rules/rules.go` — **единственный** пакет с cgo; руками файлы `internal/rules/*.h` и `internal/rules/SPECS.sha256` не править.
+
+### Fail-closed дизайн клиента и выбор приложений
+- `pf`-якорь (`com.apple/claude-tunnel`) блокирует прямой исходящий трафик к диапазонам Anthropic: IPv4 `160.79.104.0/23` и IPv6 `2607:6bc0::/48`.
+- PAC-файл отдаёт для доменов Claude только `PROXY 127.0.0.1:17890` **без fallback на `DIRECT`**; не-HTTPS/WSS схемы, локальные имена (`.localhost`, `.local`, `.ts.net`, `localhost`, короткие имена) и приватные/loopback IP-литералы идут `DIRECT` без вызова `dnsResolve()`. Прочие публичные HTTPS/WSS хосты получают `PROXY 127.0.0.1:17890; DIRECT`.
+- Поприложенческая маршрутизация (`cl_should_tunnel` в `specs/client_rules.t27`, `internal/appcfg`, `internal/procid`, `internal/forward`): состояние чекбоксов «Через туннель:» сохраняется в `apps.json` (`Antigravity`, `Claude`, `Codex`, `ChatGPT`, `Gemini` включены по умолчанию = `CL_APP_DEFAULT`; `Google Chrome` включается вручную). Выбранный трафик идёт строго fail-closed через туннель (без fallback на `DIRECT`); невыбранный в `forward` идёт напрямую с проверкой `AllowDirectAddr` против SSRF. Собственные проверки клиента (`CL_PROC_SELF`) всегда идут через туннель.
+- Обратимые CLI-конфиги (`~/.claude/settings.json`, `~/.codex/config.toml` с учётом произвольных `[table]`-заголовков, `~/.gemini/.env`): клиент никогда не создаёт отсутствующие каталоги `~/.codex` и `~/.gemini`, хранит `.orig` и state-запись, и при «Выключить» / `-uninstall` или снятии ручной галочки не затирает ручные правки пользователя.
+- Распознавание процесса на macOS (`internal/procid`): в `netstat -anv -p tcp` имена процессов содержат пробелы и обрезаются до 16 символов, а также присутствуют парные серверные сокеты (`local` с портом прокси). Парсер берёт только клиентские `ESTABLISHED`-сокеты (`foreign` = порт прокси) и уточняет путь через `ps -p <pid> -o args=`; `cmdline` никогда не пишется в лог.
+- Клиент не меняет системные настройки при флаге `-no-system`, переменной окружения `CLAUDE_TUNNEL_NO_SYSTEM`, наличии серверного state-каталога (`ClaudeTunnelServer`) или запуске из App Translocation / read-only тома.
+- Заголовок меню `Claude: OK` допустим **только** когда одновременно работает туннель и доказана блокировка прямого доступа к Claude по IPv4 и IPv6.
+
+### Сервер, `launchd` и отказ от плохого пути
+- Сервер отказывается запускаться со смонтированного `.dmg` (read-only том) или из App Translocation (`sv_bad_place`).
+- **Никогда не устанавливай и не запускай `.app`-бандлы с внешних USB-дисков или сетевых томов**: отмонтирование такого тома отзывает backing vnode VM-пейджера у Mach-O бинарника, из-за чего процесс превращается в неубиваемого зомби с мёртвым меню-баром, а `launchd` `KeepAlive` не перезапускает его. Это принудительно запрещено через `sv_bad_place`/`cl_bad_place` + `externalVolume` и сторожевой проверкой `exeStale`.
+- **GUI `LaunchAgent` должен запускаться в сессии Aqua**: в plist агента обязательны `LimitLoadToSessionType = Aqua` и `ProcessType = Interactive`, а загрузка (`launchctl bootstrap`) должна происходить из Aqua-сессии (например, открытием `.app` через `Finder`, чтобы `handOver` выполнялся внутри Aqua). Выполнение `launchctl bootstrap` из non-Aqua SSH-сессии теряет WindowServer `cgsConnection` и даёт невидимый значок нулевой высоты в меню-баре.
+- При обычном открытии `.app` (Finder, `open`) сервер записывает свой `LaunchAgent` с `KeepAlive` (`PathState`), передаёт управление в `launchd` и завершает процесс-инициатор; повторный запуск при уже работающем сервере показывает спокойное уведомление.
+- «Выключить» останавливает приём и закрывает активные прокси-соединения, оставляя узел tailnet и пункт меню со статусом `CTS выкл`; «Выход» выгружает `launchd`-задачу (`launchctl bootout`) и завершает сервер.
+- Окно удержания активного статуса прокси и зелёной иконки: `SV_ACTIVE_GRACE_SEC = 75` сек (больше 60-секундного цикла `WatchEvery = 12` по 5 сек у клиента, чтобы индикатор не мигал раз в минуту при подключённом клиенте).
+
+### macOS `fyne.io/systray` и `codesign`
+- `fyne.io/systray` (`v1.12.2`, `systray_darwin.go`) паникует при `SetIcon(nil)` или `SetIcon([]byte{})` из-за обращения к `&iconBytes[0]` — для снятия иконки трея передавать `[]byte{0}`.
+- Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
+- **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
+
+### Публичный экспорт и гигиена секретов
+- `build/seed/` (`tailscaled.state`, `forbidden-hosts`, `server-addr`) и seeded-сборки содержат учётные данные: их **нельзя** коммитить в git и **нельзя** включать в `.dmg` (`scripts/make-dmg.sh` проверяет отсутствие этих файлов).
+- `scripts/export-public.sh` копирует все отслеживаемые/неигнорируемые файлы репозитория (включая `RULES.md`), кроме `docs/*` (кроме `docs/THIRD-PARTY.md`) и самого `scripts/export-public.sh`.
+- Любой экспортируемый файл должен проходить `scripts/scrub-check.sh` без исключений: никаких личных домашних каталогов, имён личных томов, реальных tailnet-имён (`*.ts.net`, кроме `example.ts.net`), реальных tailnet-адресов вне allowlist в `scripts/scrub-check.sh`, e-mail, 64-символьных hex-ключей или личных имён хостов.
+
+---
+
+## 3. Команды локального `Check`
+
+Базовый прогон (после правок в `.t27`, Go-коде, UI или `RULES.md`):
+
+```bash
+T27C=/path/to/t27c bash scripts/gen-rules.sh --check
+go vet ./...
+go test -p 1 -count=1 -race ./...
+go build -p 1 ./...
+bash scripts/scrub-check.sh --self-test
+bash scripts/export-public.sh --check
+```
+
+Если менялись `specs/*.t27` — сначала перегенерировать C-заголовки и `SPECS.sha256`:
+
+```bash
+T27C=/path/to/t27c bash scripts/gen-rules.sh
+```
+
+Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
+
+```bash
+NO_SEED=1 VERSION=0.6.0 bash scripts/build.sh
+bash scripts/verify-bundle.sh --unseeded --zip
+bash scripts/make-dmg.sh
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.6.0.dmg
+```
+
+---
+
+## 4. Irreversible Gates (`needs you`)
+
+Следующие действия требуют явного подтверждения владельца перед выполнением:
+- Переустановка или перезапуск `Claude Tunnel Server.app` / `launchd`-задачи на домашнем Mac-сервере.
+- Боевой публичный экспорт (`SCRUB_PRIVATE_PATTERNS=... bash scripts/export-public.sh <dir>`), `git push`, создание тегов и GitHub-релизов.
+- Отправка собранных артефактов (`.app`, `.zip`, `.dmg`) во внешние каналы доставки.

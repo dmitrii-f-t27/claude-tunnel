@@ -41,6 +41,25 @@ pub const CL_PAC_NONE : u32 = 0;
 pub const CL_PAC_OURS : u32 = 1;
 pub const CL_PAC_OTHER : u32 = 2;
 
+; --- Per-app tunnel selection bitmask and process kinds ------------------------------------------------------------
+pub const CL_APP_CHROME : u32 = 1;
+pub const CL_APP_ANTIGRAVITY : u32 = 2;
+pub const CL_APP_CLAUDE : u32 = 4;
+pub const CL_APP_CODEX : u32 = 8;
+pub const CL_APP_CHATGPT : u32 = 16;
+pub const CL_APP_GEMINI : u32 = 32;
+pub const CL_APP_ALL : u32 = 63;
+pub const CL_APP_DEFAULT : u32 = 62;
+
+pub const CL_PROC_OTHER : u32 = 0;
+pub const CL_PROC_SELF : u32 = 1;
+pub const CL_PROC_CHROME : u32 = 2;
+pub const CL_PROC_ANTIGRAVITY : u32 = 3;
+pub const CL_PROC_CLAUDE : u32 = 4;
+pub const CL_PROC_CODEX : u32 = 5;
+pub const CL_PROC_CHATGPT : u32 = 6;
+pub const CL_PROC_GEMINI : u32 = 7;
+
 ; --- Menu line codes ------------------------------------------------------------------------------------------------
 ; Direct access to Claude: open (a direct dial got through), closed, not proven (no working tunnel in the same run:
 ; without internet a failed direct dial proves nothing).
@@ -160,11 +179,11 @@ pub fn cl_disable_quits(allowed: bool, undo_ok: bool) -> bool {
     return allowed == false or undo_ok;
 }
 
-; A bad place: a translocated path, or a bundle on a read-only volume (the mounted image). Both take the
-; translocation exit, before anything is written.
-pub fn cl_bad_place(translocated: bool, in_bundle: bool, read_only: bool) -> bool {
+; A bad place: a translocated path, or a bundle on a read-only volume (the mounted image) or external/network
+; volume. Both take the translocation exit, before anything is written.
+pub fn cl_bad_place(translocated: bool, in_bundle: bool, read_only: bool, external_vol: bool) -> bool {
     if (translocated) { return true; }
-    return in_bundle and read_only;
+    return in_bundle and (read_only or external_vol);
 }
 
 ; With the default address the client dials the server peer found by its hostname; a given address is dialed as is.
@@ -175,6 +194,28 @@ pub fn cl_dial_peer(addr_source: u32, peer_found: bool) -> bool {
 ; Of two server peers, the candidate replaces the best so far only when it is online and the best is not.
 pub fn cl_prefers(cand_online: bool, best_online: bool) -> bool {
     return cand_online and best_online == false;
+}
+
+; Maps a dedicated AI app process kind to its app bitmask; returns 0 for Chrome, self, or other.
+fn cl_proc_app_bit(proc_kind: u32) -> u32 {
+    if (proc_kind == CL_PROC_ANTIGRAVITY) { return CL_APP_ANTIGRAVITY; }
+    if (proc_kind == CL_PROC_CLAUDE) { return CL_APP_CLAUDE; }
+    if (proc_kind == CL_PROC_CODEX) { return CL_APP_CODEX; }
+    if (proc_kind == CL_PROC_CHATGPT) { return CL_APP_CHATGPT; }
+    if (proc_kind == CL_PROC_GEMINI) { return CL_APP_GEMINI; }
+    return 0;
+}
+
+; Whether a client connection from proc_kind targeting domain_app should go through the tunnel under mask.
+pub fn cl_should_tunnel(mask: u32, proc_kind: u32, domain_app: u32) -> bool {
+    if (proc_kind == CL_PROC_SELF) { return true; }
+    if (proc_kind == CL_PROC_CHROME) {
+        if ((mask & CL_APP_CHROME) != 0) { return true; }
+        return domain_app != 0 and (mask & domain_app) != 0;
+    }
+    var bit: u32 = cl_proc_app_bit(proc_kind);
+    if (bit != 0) { return (mask & bit) != 0; }
+    return domain_app != 0 and (mask & domain_app) != 0;
 }
 
 test cl_start_rules {
@@ -288,15 +329,23 @@ test cl_watch_rules {
 }
 
 test cl_place_and_dial_rules {
-    // cl_bad_place: all 8 inputs (translocated, in_bundle, read_only)
-    assert cl_bad_place(false, false, false) == false;
-    assert cl_bad_place(false, false, true) == false;
-    assert cl_bad_place(false, true, false) == false;
-    assert cl_bad_place(false, true, true) == true;
-    assert cl_bad_place(true, false, false) == true;
-    assert cl_bad_place(true, false, true) == true;
-    assert cl_bad_place(true, true, false) == true;
-    assert cl_bad_place(true, true, true) == true;
+    // cl_bad_place: all 16 inputs (translocated, in_bundle, read_only, external_vol)
+    assert cl_bad_place(false, false, false, false) == false;
+    assert cl_bad_place(false, false, false, true) == false;
+    assert cl_bad_place(false, false, true, false) == false;
+    assert cl_bad_place(false, false, true, true) == false;
+    assert cl_bad_place(false, true, false, false) == false;
+    assert cl_bad_place(false, true, false, true) == true;
+    assert cl_bad_place(false, true, true, false) == true;
+    assert cl_bad_place(false, true, true, true) == true;
+    assert cl_bad_place(true, false, false, false) == true;
+    assert cl_bad_place(true, false, false, true) == true;
+    assert cl_bad_place(true, false, true, false) == true;
+    assert cl_bad_place(true, false, true, true) == true;
+    assert cl_bad_place(true, true, false, false) == true;
+    assert cl_bad_place(true, true, false, true) == true;
+    assert cl_bad_place(true, true, true, false) == true;
+    assert cl_bad_place(true, true, true, true) == true;
     // cl_dial_peer: the three sources and an unknown one, peer found or not
     assert cl_dial_peer(CL_ADDR_FLAG, true) == false;
     assert cl_dial_peer(CL_ADDR_FLAG, false) == false;
@@ -311,4 +360,63 @@ test cl_place_and_dial_rules {
     assert cl_prefers(true, false) == true;
     assert cl_prefers(false, true) == false;
     assert cl_prefers(false, false) == false;
+}
+
+test cl_app_routing {
+    assert CL_APP_CHROME == 1;
+    assert CL_APP_ANTIGRAVITY == 2;
+    assert CL_APP_CLAUDE == 4;
+    assert CL_APP_CODEX == 8;
+    assert CL_APP_CHATGPT == 16;
+    assert CL_APP_GEMINI == 32;
+    assert CL_APP_ALL == 63;
+    assert CL_APP_DEFAULT == 62;
+
+    // Self-checks always tunnel, even when mask == 0.
+    assert cl_should_tunnel(0, CL_PROC_SELF, 0) == true;
+    assert cl_should_tunnel(0, CL_PROC_SELF, CL_APP_CLAUDE) == true;
+
+    // mask == 0 blocks all non-self connections regardless of proc_kind or domain_app.
+    assert cl_should_tunnel(0, CL_PROC_OTHER, CL_APP_CLAUDE) == false;
+    assert cl_should_tunnel(0, CL_PROC_CHROME, CL_APP_CLAUDE) == false;
+    assert cl_should_tunnel(0, CL_PROC_ANTIGRAVITY, CL_APP_ANTIGRAVITY) == false;
+    assert cl_should_tunnel(0, CL_PROC_CLAUDE, CL_APP_CLAUDE) == false;
+    assert cl_should_tunnel(0, CL_PROC_CODEX, CL_APP_CODEX) == false;
+    assert cl_should_tunnel(0, CL_PROC_CHATGPT, CL_APP_CHATGPT) == false;
+    assert cl_should_tunnel(0, CL_PROC_GEMINI, CL_APP_GEMINI) == false;
+
+    // CL_APP_DEFAULT: 5 AI apps ON, Chrome OFF.
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_ANTIGRAVITY, 0) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CLAUDE, 0) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CODEX, 0) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHATGPT, 0) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_GEMINI, 0) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, 0) == false;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, CL_APP_CLAUDE) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, CL_APP_GEMINI) == true;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_OTHER, 0) == false;
+    assert cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_OTHER, CL_APP_CLAUDE) == true;
+
+    // Chrome ON tunnels both AI and non-AI domains; Chrome OFF follows enabled domain_app only.
+    assert cl_should_tunnel(CL_APP_CHROME, CL_PROC_CHROME, 0) == true;
+    assert cl_should_tunnel(CL_APP_CHROME, CL_PROC_CHROME, CL_APP_CLAUDE) == true;
+    assert cl_should_tunnel(CL_APP_ALL, CL_PROC_CHROME, 0) == true;
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHROME, CL_APP_CLAUDE) == false;
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHROME, CL_APP_CODEX) == true;
+
+    // Dedicated process isolation on shared OpenAI domains (Codex vs ChatGPT).
+    var shared_openai: u32 = CL_APP_CODEX | CL_APP_CHATGPT;
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_CODEX, shared_openai) == true;
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_CODEX, 0) == true;
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHATGPT, shared_openai) == false;
+    assert cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CHATGPT, shared_openai) == true;
+    assert cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CHATGPT, 0) == true;
+    assert cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CODEX, shared_openai) == false;
+
+    // Multi-bit domain_app for CL_PROC_OTHER and unknown process kinds.
+    assert cl_should_tunnel(CL_APP_CODEX, CL_PROC_OTHER, shared_openai) == true;
+    assert cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_OTHER, shared_openai) == true;
+    assert cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_OTHER, shared_openai) == false;
+    assert cl_should_tunnel(CL_APP_CLAUDE, 99, CL_APP_CLAUDE) == true;
+    assert cl_should_tunnel(CL_APP_CLAUDE, 99, 0) == false;
 }

@@ -121,9 +121,10 @@ pub fn sv_quit_unloads_agent(in_bundle: bool, no_system: bool) -> bool {
     return sv_writes_agent(in_bundle, no_system);
 }
 
-; A bad place for the server: a translocated path or a read-only volume (a plist there stops working after eject).
-pub fn sv_bad_place(translocated: bool, read_only: bool) -> bool {
-    return translocated or read_only;
+; A bad place for the server: a translocated path, a read-only volume (a plist there stops working after eject),
+; or an external/network volume (unmounting revokes the Mach-O backing vnode).
+pub fn sv_bad_place(translocated: bool, read_only: bool, external_vol: bool) -> bool {
+    return translocated or read_only or external_vol;
 }
 
 ; The start plan. Started by launchd (its label in XPC_SERVICE_NAME) the server serves as before. Outside a bundle,
@@ -254,11 +255,15 @@ test sv_start_rules {
     assert sv_handover_done(true, false) == false;
     assert sv_handover_done(false, true) == false;
     assert sv_handover_done(false, false) == false;
-    // sv_bad_place
-    assert sv_bad_place(false, false) == false;
-    assert sv_bad_place(true, false) == true;
-    assert sv_bad_place(false, true) == true;
-    assert sv_bad_place(true, true) == true;
+    // sv_bad_place: all 8 inputs (translocated, read_only, external_vol)
+    assert sv_bad_place(false, false, false) == false;
+    assert sv_bad_place(false, false, true) == true;
+    assert sv_bad_place(false, true, false) == true;
+    assert sv_bad_place(false, true, true) == true;
+    assert sv_bad_place(true, false, false) == true;
+    assert sv_bad_place(true, false, true) == true;
+    assert sv_bad_place(true, true, false) == true;
+    assert sv_bad_place(true, true, true) == true;
     assert SV_START_SERVE == 0;
     assert SV_START_HANDOVER == 1;
     assert SV_START_REFUSE_PLACE == 2;

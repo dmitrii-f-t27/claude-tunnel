@@ -37,7 +37,7 @@ import (
 
 // Set by scripts/build.sh through -ldflags -X.
 var (
-	version   = "0.5.0"
+	version   = "0.6.0"
 	buildDate = "dev"
 )
 
@@ -528,7 +528,7 @@ func runServer(o options, exe string) int {
 	var lk *lock.Lock
 	start := serverStart{
 		plan: rules.ServerStartPlan(os.Getenv("XPC_SERVICE_NAME") == label, inBundle(exe), o.noSystem, o.devFlags,
-			rules.ServerBadPlace(isTranslocated(exe), readOnlyVolume(exe))),
+			rules.ServerBadPlace(isTranslocated(exe), readOnlyVolume(exe), externalVolume(exe))),
 		label: label,
 		lock: func() error {
 			l, err := lock.Acquire(dir)
@@ -628,6 +628,12 @@ func runServer(o options, exe string) int {
 		mode:       rules.ModeOn,
 		ips:        joinIPs(nil),
 	}
+	bundled := inBundle(exe)
+	var startID fileID
+	var startOK bool
+	if bundled {
+		startID, startOK = fileIdentity(exe)
+	}
 	loop := func() {
 		t := time.NewTicker(5 * time.Second)
 		defer t.Stop()
@@ -683,6 +689,14 @@ func runServer(o options, exe string) int {
 			case <-stop:
 				return
 			case <-t.C:
+				if bundled {
+					curID, curOK := fileIdentity(exe)
+					if exeStale(startID, startOK, curID, curOK) {
+						logger.Printf("server: executable changed or missing (%s); exiting for restart", exe)
+						quit()
+						return
+					}
+				}
 				pollStatus()
 			case <-notify:
 				st := px.Stats()

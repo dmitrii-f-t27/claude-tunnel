@@ -428,3 +428,117 @@ func TestReadOnlyVolume(t *testing.T) {
 		t.Error("/System does not read as read-only")
 	}
 }
+
+func TestExternalVolume(t *testing.T) {
+	const tgt = "/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
+	boom := errors.New("stat failed")
+	cases := []struct {
+		name string
+		devs map[string]uint64
+		errs map[string]error
+		want bool
+	}{
+		{
+			name: "same dev as root",
+			devs: map[string]uint64{tgt: 10, "/": 10, "/Applications": 20},
+			want: false,
+		},
+		{
+			name: "same dev as /Applications",
+			devs: map[string]uint64{tgt: 20, "/": 10, "/Applications": 20},
+			want: false,
+		},
+		{
+			name: "different dev from both",
+			devs: map[string]uint64{tgt: 30, "/": 10, "/Applications": 20},
+			want: true,
+		},
+		{
+			name: "stat error on target",
+			devs: map[string]uint64{"/": 10, "/Applications": 20},
+			errs: map[string]error{tgt: boom},
+			want: false,
+		},
+		{
+			name: "stat error on both refs",
+			devs: map[string]uint64{tgt: 30},
+			errs: map[string]error{"/": boom, "/Applications": boom},
+			want: false,
+		},
+	}
+	for _, c := range cases {
+		devOf := func(p string) (uint64, error) {
+			if err := c.errs[p]; err != nil {
+				return 0, err
+			}
+			d, ok := c.devs[p]
+			if !ok {
+				return 0, boom
+			}
+			return d, nil
+		}
+		if got := externalVolumeWith(tgt, devOf); got != c.want {
+			t.Errorf("%s: got %v, want %v", c.name, got, c.want)
+		}
+	}
+
+	if externalVolume("/Applications") {
+		t.Error("externalVolume(/Applications) = true, want false")
+	}
+	if externalVolume(t.TempDir()) {
+		t.Error("externalVolume(t.TempDir()) = true, want false")
+	}
+}
+
+func TestExeStale(t *testing.T) {
+	base := fileID{dev: 1, ino: 100}
+	if exeStale(fileID{}, false, base, true) {
+		t.Error("!startOK must return false")
+	}
+	if exeStale(base, true, base, true) {
+		t.Error("unchanged fileID must return false")
+	}
+	if !exeStale(base, true, fileID{dev: 1, ino: 101}, true) {
+		t.Error("changed ino must return true")
+	}
+	if !exeStale(base, true, fileID{dev: 2, ino: 100}, true) {
+		t.Error("changed dev must return true")
+	}
+	if !exeStale(base, true, fileID{}, false) {
+		t.Error("!curOK must return true")
+	}
+
+	// Real atomic rename replacement over a temp file.
+	dir := t.TempDir()
+	bin := filepath.Join(dir, "claude-tunnel")
+	if err := os.WriteFile(bin, []byte("v1"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	startID, startOK := fileIdentity(bin)
+	if !startOK {
+		t.Fatal("fileIdentity failed on initial file")
+	}
+	curID, curOK := fileIdentity(bin)
+	if exeStale(startID, startOK, curID, curOK) {
+		t.Fatal("exeStale true before replacement")
+	}
+
+	tmp := filepath.Join(dir, "claude-tunnel.new")
+	if err := os.WriteFile(tmp, []byte("v2"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Rename(tmp, bin); err != nil {
+		t.Fatal(err)
+	}
+	curID, curOK = fileIdentity(bin)
+	if !exeStale(startID, startOK, curID, curOK) {
+		t.Fatal("exeStale false after atomic rename replacement")
+	}
+	if err := os.Remove(bin); err != nil {
+		t.Fatal(err)
+	}
+	curID, curOK = fileIdentity(bin)
+	if !exeStale(startID, startOK, curID, curOK) {
+		t.Fatal("exeStale false after removal")
+	}
+}

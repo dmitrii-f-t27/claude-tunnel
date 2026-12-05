@@ -34,6 +34,22 @@
 #define CL_PAC_NONE 0
 #define CL_PAC_OURS 1
 #define CL_PAC_OTHER 2
+#define CL_APP_CHROME 1
+#define CL_APP_ANTIGRAVITY 2
+#define CL_APP_CLAUDE 4
+#define CL_APP_CODEX 8
+#define CL_APP_CHATGPT 16
+#define CL_APP_GEMINI 32
+#define CL_APP_ALL 63
+#define CL_APP_DEFAULT 62
+#define CL_PROC_OTHER 0
+#define CL_PROC_SELF 1
+#define CL_PROC_CHROME 2
+#define CL_PROC_ANTIGRAVITY 3
+#define CL_PROC_CLAUDE 4
+#define CL_PROC_CODEX 5
+#define CL_PROC_CHATGPT 6
+#define CL_PROC_GEMINI 7
 #define CL_DIRECT_OPEN 0
 #define CL_DIRECT_CLOSED 1
 #define CL_DIRECT_UNCHECKED 2
@@ -64,9 +80,11 @@ bool cl_show_login(bool needs_login, bool seeded);
 bool cl_watch_checks(bool state_changed, uint32_t tick);
 bool cl_auto_apply(bool allowed, bool installed);
 bool cl_disable_quits(bool allowed, bool undo_ok);
-bool cl_bad_place(bool translocated, bool in_bundle, bool read_only);
+bool cl_bad_place(bool translocated, bool in_bundle, bool read_only, bool external_vol);
 bool cl_dial_peer(uint32_t addr_source, bool peer_found);
 bool cl_prefers(bool cand_online, bool best_online);
+uint32_t cl_proc_app_bit(uint32_t proc_kind);
+bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app);
 
 /* -------------------------------------------------------
    Function implementations
@@ -189,11 +207,11 @@ bool cl_disable_quits(bool allowed, bool undo_ok) {
     return ((allowed == false) || undo_ok);
 }
 
-bool cl_bad_place(bool translocated, bool in_bundle, bool read_only) {
+bool cl_bad_place(bool translocated, bool in_bundle, bool read_only, bool external_vol) {
     if (translocated) {
         return true;
     }
-    return (in_bundle && read_only);
+    return (in_bundle && (read_only || external_vol));
 }
 
 bool cl_dial_peer(uint32_t addr_source, bool peer_found) {
@@ -202,6 +220,42 @@ bool cl_dial_peer(uint32_t addr_source, bool peer_found) {
 
 bool cl_prefers(bool cand_online, bool best_online) {
     return (cand_online && (best_online == false));
+}
+
+uint32_t cl_proc_app_bit(uint32_t proc_kind) {
+    if ((proc_kind == CL_PROC_ANTIGRAVITY)) {
+        return CL_APP_ANTIGRAVITY;
+    }
+    if ((proc_kind == CL_PROC_CLAUDE)) {
+        return CL_APP_CLAUDE;
+    }
+    if ((proc_kind == CL_PROC_CODEX)) {
+        return CL_APP_CODEX;
+    }
+    if ((proc_kind == CL_PROC_CHATGPT)) {
+        return CL_APP_CHATGPT;
+    }
+    if ((proc_kind == CL_PROC_GEMINI)) {
+        return CL_APP_GEMINI;
+    }
+    return 0;
+}
+
+bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app) {
+    if ((proc_kind == CL_PROC_SELF)) {
+        return true;
+    }
+    if ((proc_kind == CL_PROC_CHROME)) {
+        if (((mask & CL_APP_CHROME) != 0)) {
+            return true;
+        }
+        return ((domain_app != 0) && ((mask & domain_app) != 0));
+    }
+    uint32_t bit = cl_proc_app_bit(proc_kind);
+    if ((bit != 0)) {
+        return ((mask & bit) != 0);
+    }
+    return ((domain_app != 0) && ((mask & domain_app) != 0));
 }
 
 /* -------------------------------------------------------
@@ -317,14 +371,22 @@ void test_cl_watch_rules(void) {
 }
 
 void test_cl_place_and_dial_rules(void) {
-    assert((cl_bad_place(false, false, false) == false));
-    assert((cl_bad_place(false, false, true) == false));
-    assert((cl_bad_place(false, true, false) == false));
-    assert((cl_bad_place(false, true, true) == true));
-    assert((cl_bad_place(true, false, false) == true));
-    assert((cl_bad_place(true, false, true) == true));
-    assert((cl_bad_place(true, true, false) == true));
-    assert((cl_bad_place(true, true, true) == true));
+    assert((cl_bad_place(false, false, false, false) == false));
+    assert((cl_bad_place(false, false, false, true) == false));
+    assert((cl_bad_place(false, false, true, false) == false));
+    assert((cl_bad_place(false, false, true, true) == false));
+    assert((cl_bad_place(false, true, false, false) == false));
+    assert((cl_bad_place(false, true, false, true) == true));
+    assert((cl_bad_place(false, true, true, false) == true));
+    assert((cl_bad_place(false, true, true, true) == true));
+    assert((cl_bad_place(true, false, false, false) == true));
+    assert((cl_bad_place(true, false, false, true) == true));
+    assert((cl_bad_place(true, false, true, false) == true));
+    assert((cl_bad_place(true, false, true, true) == true));
+    assert((cl_bad_place(true, true, false, false) == true));
+    assert((cl_bad_place(true, true, false, true) == true));
+    assert((cl_bad_place(true, true, true, false) == true));
+    assert((cl_bad_place(true, true, true, true) == true));
     assert((cl_dial_peer(CL_ADDR_FLAG, true) == false));
     assert((cl_dial_peer(CL_ADDR_FLAG, false) == false));
     assert((cl_dial_peer(CL_ADDR_FILE, true) == false));
@@ -337,6 +399,53 @@ void test_cl_place_and_dial_rules(void) {
     assert((cl_prefers(true, false) == true));
     assert((cl_prefers(false, true) == false));
     assert((cl_prefers(false, false) == false));
+}
+
+void test_cl_app_routing(void) {
+    assert((CL_APP_CHROME == 1));
+    assert((CL_APP_ANTIGRAVITY == 2));
+    assert((CL_APP_CLAUDE == 4));
+    assert((CL_APP_CODEX == 8));
+    assert((CL_APP_CHATGPT == 16));
+    assert((CL_APP_GEMINI == 32));
+    assert((CL_APP_ALL == 63));
+    assert((CL_APP_DEFAULT == 62));
+    assert((cl_should_tunnel(0, CL_PROC_SELF, 0) == true));
+    assert((cl_should_tunnel(0, CL_PROC_SELF, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(0, CL_PROC_OTHER, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(0, CL_PROC_CHROME, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(0, CL_PROC_ANTIGRAVITY, CL_APP_ANTIGRAVITY) == false));
+    assert((cl_should_tunnel(0, CL_PROC_CLAUDE, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(0, CL_PROC_CODEX, CL_APP_CODEX) == false));
+    assert((cl_should_tunnel(0, CL_PROC_CHATGPT, CL_APP_CHATGPT) == false));
+    assert((cl_should_tunnel(0, CL_PROC_GEMINI, CL_APP_GEMINI) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_ANTIGRAVITY, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CLAUDE, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CODEX, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHATGPT, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_GEMINI, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, CL_APP_GEMINI) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_OTHER, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_OTHER, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_CHROME, CL_PROC_CHROME, 0) == true));
+    assert((cl_should_tunnel(CL_APP_CHROME, CL_PROC_CHROME, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_ALL, CL_PROC_CHROME, 0) == true));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHROME, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHROME, CL_APP_CODEX) == true));
+    uint32_t shared_openai = (CL_APP_CODEX | CL_APP_CHATGPT);
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_CODEX, shared_openai) == true));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_CODEX, 0) == true));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_CHATGPT, shared_openai) == false));
+    assert((cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CHATGPT, shared_openai) == true));
+    assert((cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CHATGPT, 0) == true));
+    assert((cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_CODEX, shared_openai) == false));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_OTHER, shared_openai) == true));
+    assert((cl_should_tunnel(CL_APP_CHATGPT, CL_PROC_OTHER, shared_openai) == true));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_OTHER, shared_openai) == false));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, 99, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, 99, 0) == false));
 }
 
 
@@ -354,7 +463,8 @@ int main(void) {
     test_cl_menu_rules();
     test_cl_watch_rules();
     test_cl_place_and_dial_rules();
-    printf("All %d tests passed.\n", 7);
+    test_cl_app_routing();
+    printf("All %d tests passed.\n", 8);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

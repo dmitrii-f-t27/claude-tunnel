@@ -21,9 +21,12 @@ func TestTextContainsEveryDomain(t *testing.T) {
 			t.Errorf("no subdomain test for %s", d)
 		}
 	}
+	if strings.Contains(text, "dnsResolve") {
+		t.Fatal("PAC must never call dnsResolve")
+	}
 }
 
-func TestClaudeBranchHasOnlyProxy(t *testing.T) {
+func TestClaudeBranchIsFirstAndFailClosed(t *testing.T) {
 	text := Text(config.ClientProxyAddr, config.ClaudeDomains())
 	start := strings.Index(text, "if (host ==")
 	if start < 0 {
@@ -41,17 +44,42 @@ func TestClaudeBranchHasOnlyProxy(t *testing.T) {
 		t.Fatalf("Claude branch contains DIRECT:\n%s", branch)
 	}
 	if !strings.Contains(branch, `return "PROXY 127.0.0.1:17890";`) {
-		t.Fatalf("Claude branch does not return the proxy:\n%s", branch)
+		t.Fatalf("Claude branch does not return fail-closed proxy:\n%s", branch)
 	}
-	if n := strings.Count(text, "DIRECT"); n != 1 {
-		t.Fatalf("DIRECT appears %d times, want 1", n)
+	// Claude branch must come before scheme/local checks.
+	if schemeIdx := strings.Index(text, `scheme != "https:"`); schemeIdx < 0 || schemeIdx < start {
+		t.Fatalf("scheme check (%d) must follow Claude branch (%d)", schemeIdx, start)
 	}
-	if n := strings.Count(text, "return"); n != 2 {
-		t.Fatalf("%d returns in total, want 2", n)
+	// Public HTTPS/WSS fallback uses PROXY <addr>; DIRECT at the end.
+	wantFallback := `return "PROXY 127.0.0.1:17890; DIRECT";`
+	trimmed := strings.TrimSpace(text)
+	if !strings.HasSuffix(trimmed, wantFallback+"\n}") && !strings.Contains(trimmed, wantFallback) {
+		t.Fatalf("missing public fallback %q in:\n%s", wantFallback, text)
 	}
-	tail := strings.TrimSpace(text[start+end+1:])
-	if !strings.HasPrefix(tail, `return "DIRECT";`) {
-		t.Fatalf("default is not DIRECT:\n%s", tail)
+	// Bypass rules present for non-HTTPS/WSS, local hostnames, and private IPv4/IPv6.
+	for _, needle := range []string{
+		`scheme != "https:"`,
+		`url.substring(0, 4).toLowerCase() != "wss:"`,
+		`isPlainHostName(host)`,
+		`host == "localhost"`,
+		`dnsDomainIs(host, ".localhost")`,
+		`dnsDomainIs(host, ".local")`,
+		`dnsDomainIs(host, ".ts.net")`,
+		`a == 127`,
+		`a == 10`,
+		`a == 192 && b == 168`,
+		`a == 169 && b == 254`,
+		`a == 172 && b >= 16 && b <= 31`,
+		`a == 100 && b >= 64 && b <= 127`,
+		`h6 == "::1"`,
+		`h6.substring(0, 2) == "fc"`,
+		`h6.substring(0, 2) == "fd"`,
+		`h6.substring(0, 5) == "fe80:"`,
+		`return "DIRECT";`,
+	} {
+		if !strings.Contains(text, needle) {
+			t.Errorf("PAC missing %q", needle)
+		}
 	}
 }
 
@@ -92,6 +120,9 @@ func TestHandler(t *testing.T) {
 	}
 	if ct := resp.Header.Get("Content-Type"); ct != ContentType {
 		t.Fatalf("content type %q", ct)
+	}
+	if cc := resp.Header.Get("Cache-Control"); cc != "no-store" {
+		t.Fatalf("cache-control %q, want no-store", cc)
 	}
 	if string(body) != Text(config.ClientProxyAddr, config.ClaudeDomains()) {
 		t.Fatal("body differs from Text")

@@ -201,11 +201,24 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ClientWatchChecks", ClientWatchChecks(true, 1) && !ClientWatchChecks(false, 1) && ClientWatchChecks(false, 12))
 	check("ClientAutoApply", ClientAutoApply(true, false) && !ClientAutoApply(true, true))
 	check("ClientDisableQuits", ClientDisableQuits(false, false) && !ClientDisableQuits(true, false) && ClientDisableQuits(true, true))
-	check("ClientBadPlace", ClientBadPlace(true, false, false) && ClientBadPlace(false, true, true) &&
-		!ClientBadPlace(false, true, false) && !ClientBadPlace(false, false, true))
+	check("ClientBadPlace", ClientBadPlace(true, false, false, false) && ClientBadPlace(false, true, true, false) &&
+		ClientBadPlace(false, true, false, true) && !ClientBadPlace(false, true, false, false) &&
+		!ClientBadPlace(false, false, true, true))
 	check("ClientDialPeer", ClientDialPeer(AddrDefault, true) && !ClientDialPeer(AddrDefault, false) &&
 		!ClientDialPeer(AddrFromFlag, true) && !ClientDialPeer(AddrFromFile, true))
 	check("ClientPrefers", ClientPrefers(true, false) && !ClientPrefers(true, true) && !ClientPrefers(false, false))
+	check("app bitmask constants", AppChrome == 1 && AppAntigravity == 2 && AppClaude == 4 &&
+		AppCodex == 8 && AppChatGPT == 16 && AppGemini == 32 && AppAll == 63 && AppDefault == 62)
+	check("proc constants", ProcOther == 0 && ProcSelf == 1 && ProcChrome == 2 &&
+		ProcAntigravity == 3 && ProcClaude == 4 && ProcCodex == 5 && ProcChatGPT == 6 && ProcGemini == 7)
+	check("ClientShouldTunnel", ClientShouldTunnel(0, ProcSelf, 0) &&
+		!ClientShouldTunnel(AppDefault, ProcChrome, 0) &&
+		ClientShouldTunnel(AppDefault, ProcChrome, AppClaude) &&
+		ClientShouldTunnel(AppChrome, ProcChrome, 0) &&
+		ClientShouldTunnel(AppCodex, ProcCodex, AppCodex|AppChatGPT) &&
+		!ClientShouldTunnel(AppCodex, ProcChatGPT, AppCodex|AppChatGPT) &&
+		ClientShouldTunnel(AppDefault, ProcOther, AppGemini) &&
+		!ClientShouldTunnel(AppDefault, ProcOther, 0))
 
 	// Server.
 	check("ServerNextMode", ServerNextMode(ModeOn, ActDisable) == ModeOff && ServerNextMode(ModeOff, ActEnable) == ModeOn &&
@@ -227,7 +240,8 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ServerShowLogin", ServerShowLogin(ModeOn, TSNeedsLogin) && !ServerShowLogin(ModeOff, TSNeedsLogin))
 	check("ServerWritesAgent", ServerWritesAgent(true, false) && !ServerWritesAgent(true, true) && !ServerWritesAgent(false, false))
 	check("ServerQuitUnloadsAgent", ServerQuitUnloadsAgent(true, false) && !ServerQuitUnloadsAgent(false, false))
-	check("ServerBadPlace", ServerBadPlace(true, false) && ServerBadPlace(false, true) && !ServerBadPlace(false, false))
+	check("ServerBadPlace", ServerBadPlace(true, false, false) && ServerBadPlace(false, true, false) &&
+		ServerBadPlace(false, false, true) && !ServerBadPlace(false, false, false))
 	check("ServerStartPlan", ServerStartPlan(true, true, false, false, false) == StartServe &&
 		ServerStartPlan(false, true, false, false, false) == StartHandover &&
 		ServerStartPlan(false, true, false, false, true) == StartRefusePlace &&

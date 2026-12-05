@@ -29,6 +29,59 @@ func readOnlyVolume(path string) bool {
 	return st.Flags&mntRdonly != 0
 }
 
+func devOfPath(path string) (uint64, error) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return 0, err
+	}
+	return uint64(uint32(st.Dev)), nil
+}
+
+func externalVolumeWith(path string, devOf func(string) (uint64, error)) bool {
+	pathDev, err := devOf(path)
+	if err != nil {
+		return false
+	}
+	refOK := false
+	for _, ref := range []string{"/", "/Applications"} {
+		d, err := devOf(ref)
+		if err != nil {
+			continue
+		}
+		refOK = true
+		if d == pathDev {
+			return false
+		}
+	}
+	return refOK
+}
+
+// externalVolume reports whether path lives on a volume distinct from "/"
+// and "/Applications" (such as an external USB drive or network share).
+func externalVolume(path string) bool {
+	return externalVolumeWith(path, devOfPath)
+}
+
+type fileID struct {
+	dev uint64
+	ino uint64
+}
+
+func fileIdentity(path string) (fileID, bool) {
+	var st syscall.Stat_t
+	if err := syscall.Stat(path, &st); err != nil {
+		return fileID{}, false
+	}
+	return fileID{dev: uint64(uint32(st.Dev)), ino: st.Ino}, true
+}
+
+func exeStale(startID fileID, startOK bool, curID fileID, curOK bool) bool {
+	if !startOK {
+		return false
+	}
+	return !curOK || curID != startID
+}
+
 // launchctlRunner runs launchctl with args and returns its output.
 type launchctlRunner func(args ...string) ([]byte, error)
 

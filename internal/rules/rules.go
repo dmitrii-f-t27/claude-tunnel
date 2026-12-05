@@ -165,6 +165,27 @@ const (
 	AlertNoProtection int = C.CL_ALERT_NO_PROTECTION
 )
 
+// App bitmask and process kind constants (specs/client_rules.t27).
+const (
+	AppChrome      uint32 = C.CL_APP_CHROME
+	AppAntigravity uint32 = C.CL_APP_ANTIGRAVITY
+	AppClaude      uint32 = C.CL_APP_CLAUDE
+	AppCodex       uint32 = C.CL_APP_CODEX
+	AppChatGPT     uint32 = C.CL_APP_CHATGPT
+	AppGemini      uint32 = C.CL_APP_GEMINI
+	AppAll         uint32 = C.CL_APP_ALL
+	AppDefault     uint32 = C.CL_APP_DEFAULT
+
+	ProcOther       uint32 = C.CL_PROC_OTHER
+	ProcSelf        uint32 = C.CL_PROC_SELF
+	ProcChrome      uint32 = C.CL_PROC_CHROME
+	ProcAntigravity uint32 = C.CL_PROC_ANTIGRAVITY
+	ProcClaude      uint32 = C.CL_PROC_CLAUDE
+	ProcCodex       uint32 = C.CL_PROC_CODEX
+	ProcChatGPT     uint32 = C.CL_PROC_CHATGPT
+	ProcGemini      uint32 = C.CL_PROC_GEMINI
+)
+
 // ClientMayStart is the host-guard decision.
 func ClientMayStart(listExists, idError, listed bool) bool {
 	return bool(C.cl_may_start(C.bool(listExists), C.bool(idError), C.bool(listed)))
@@ -252,9 +273,9 @@ func ClientDisableQuits(allowed, undoOK bool) bool {
 }
 
 // ClientBadPlace reports whether the client runs from a bad place: a
-// translocated path, or a bundle on a read-only volume.
-func ClientBadPlace(translocated, inBundle, readOnly bool) bool {
-	return bool(C.cl_bad_place(C.bool(translocated), C.bool(inBundle), C.bool(readOnly)))
+// translocated path, or a bundle on a read-only or external/network volume.
+func ClientBadPlace(translocated, inBundle, readOnly, externalVol bool) bool {
+	return bool(C.cl_bad_place(C.bool(translocated), C.bool(inBundle), C.bool(readOnly), C.bool(externalVol)))
 }
 
 // ClientDialPeer reports whether the client dials the server peer found by
@@ -267,6 +288,12 @@ func ClientDialPeer(source int, peerFound bool) bool {
 // one so far.
 func ClientPrefers(candOnline, bestOnline bool) bool {
 	return bool(C.cl_prefers(C.bool(candOnline), C.bool(bestOnline)))
+}
+
+// ClientShouldTunnel reports whether a connection from procKind targeting
+// domainApp should be routed through the tunnel under mask.
+func ClientShouldTunnel(mask, procKind, domainApp uint32) bool {
+	return bool(C.cl_should_tunnel(C.uint32_t(mask), C.uint32_t(procKind), C.uint32_t(domainApp)))
 }
 
 // ---------------------------------------------------------------- server
@@ -375,9 +402,9 @@ func ServerQuitUnloadsAgent(inBundle, noSystem bool) bool {
 }
 
 // ServerBadPlace reports whether the server runs from a bad place: a
-// translocated path or a read-only volume.
-func ServerBadPlace(translocated, readOnly bool) bool {
-	return bool(C.sv_bad_place(C.bool(translocated), C.bool(readOnly)))
+// translocated path, a read-only volume, or an external/network volume.
+func ServerBadPlace(translocated, readOnly, externalVol bool) bool {
+	return bool(C.sv_bad_place(C.bool(translocated), C.bool(readOnly), C.bool(externalVol)))
 }
 
 // ServerStartPlan is the start plan: StartServe, StartHandover or

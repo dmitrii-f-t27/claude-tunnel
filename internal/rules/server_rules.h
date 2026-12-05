@@ -60,7 +60,7 @@ uint32_t sv_status(uint32_t mode, uint32_t ts);
 bool sv_show_login(uint32_t mode, uint32_t ts);
 bool sv_writes_agent(bool in_bundle, bool no_system);
 bool sv_quit_unloads_agent(bool in_bundle, bool no_system);
-bool sv_bad_place(bool translocated, bool read_only);
+bool sv_bad_place(bool translocated, bool read_only, bool external_vol);
 uint32_t sv_start_plan(bool env_is_label, bool in_bundle, bool no_system, bool dev_flags, bool bad_place);
 bool sv_busy_is_notice(uint32_t plan);
 uint32_t sv_handover_step(bool job_loaded, bool job_pid_is_self);
@@ -145,8 +145,8 @@ bool sv_quit_unloads_agent(bool in_bundle, bool no_system) {
     return sv_writes_agent(in_bundle, no_system);
 }
 
-bool sv_bad_place(bool translocated, bool read_only) {
-    return (translocated || read_only);
+bool sv_bad_place(bool translocated, bool read_only, bool external_vol) {
+    return ((translocated || read_only) || external_vol);
 }
 
 uint32_t sv_start_plan(bool env_is_label, bool in_bundle, bool no_system, bool dev_flags, bool bad_place) {
@@ -280,10 +280,14 @@ void test_sv_start_rules(void) {
     assert((sv_handover_done(true, false) == false));
     assert((sv_handover_done(false, true) == false));
     assert((sv_handover_done(false, false) == false));
-    assert((sv_bad_place(false, false) == false));
-    assert((sv_bad_place(true, false) == true));
-    assert((sv_bad_place(false, true) == true));
-    assert((sv_bad_place(true, true) == true));
+    assert((sv_bad_place(false, false, false) == false));
+    assert((sv_bad_place(false, false, true) == true));
+    assert((sv_bad_place(false, true, false) == true));
+    assert((sv_bad_place(false, true, true) == true));
+    assert((sv_bad_place(true, false, false) == true));
+    assert((sv_bad_place(true, false, true) == true));
+    assert((sv_bad_place(true, true, false) == true));
+    assert((sv_bad_place(true, true, true) == true));
     assert((SV_START_SERVE == 0));
     assert((SV_START_HANDOVER == 1));
     assert((SV_START_REFUSE_PLACE == 2));

@@ -1,0 +1,275 @@
+package procid
+
+import (
+	"errors"
+	"fmt"
+	"net"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"claude-tunnel/internal/rules"
+)
+
+const sampleNetstat = `Active Internet connections (including servers)
+Proto Recv-Q Send-Q  Local Address          Foreign Address        (state)          rxbytes      txbytes  rhiwat  shiwat          process:pid    state  options           gencnt    flags   flags1 usecnt rtncnt fltrs
+tcp4       0      0  127.0.0.1.17890        *.*                    LISTEN                0            0  131072  131072   claude-tunnel:100   00080 00000000 0000000001 00000080 00000000      2      0 000000
+tcp4       0      0  127.0.0.1.17890        127.0.0.1.51001        ESTABLISHED           0            0  131072  131072   claude-tunnel:100   00102 00000004 0000000002 00000080 01000800      2      0 000000
+tcp4       0      0  127.0.0.1.51001        127.0.0.1.17890        ESTABLISHED        1024         2048  406861  146988 Google Chrome H:200   00102 00000108 0000000003 20000081 04000900      3      0 000004
+tcp6       0      0  ::1.51002              ::1.17890              ESTABLISHED         512          512  406861  146988          claude:300   00102 00000108 0000000004 20000081 04000900      3      0 000004
+tcp4       0      0  127.0.0.1.51003        127.0.0.1.17890        TIME_WAIT             0            0  131072  131072            curl:400   00102 00000000 0000000005 00000080 00000000      1      0 000000
+tcp4       0      0  192.168.1.20.51004     104.18.10.66.443       ESTABLISHED        1000         1000  131072  131860          codex:500    00102 00000008 0000000006 20000081 04000900      3      0 000004
+tcp4       0      0  127.0.0.1.51005        127.0.0.1.17890        ESTABLISHED         100          200  131072  131072   Google Chrome:600   00102 00000008 0000000007 20000081 04000900      3      0 000004
+tcp4       0      0  127.0.0.1.51006        127.0.0.1.17890        ESTABLISHED         100          200  131072  131072        foo:bar:700    00102 00000008 0000000008 20000081 04000900      3      0 000004
+tcp4       0      0  127.0.0.1.51007        127.0.0.1.17890        ESTABLISHED         100          200  131072  131072     kernel_task:0     00102 00000008 0000000009 20000081 04000900      3      0 000004
+`
+
+func TestParseNetstatTCP(t *testing.T) {
+	got := ParseNetstatTCP(sampleNetstat, 17890)
+	want := map[uint16]NetstatPeer{
+		51001: {PID: 200, Name: "Google Chrome H"},
+		51002: {PID: 300, Name: "claude"},
+		51005: {PID: 600, Name: "Google Chrome"},
+		51006: {PID: 700, Name: "foo:bar"},
+	}
+	if len(got) != len(want) {
+		t.Fatalf("len = %d (%+v), want %d (%+v)", len(got), got, len(want), want)
+	}
+	for port, w := range want {
+		if got[port] != w {
+			t.Errorf("port %d = %+v, want %+v", port, got[port], w)
+		}
+	}
+	// Reverse server-side socket (local port == 17890) must be ignored.
+	if _, ok := got[17890]; ok {
+		t.Fatal("reverse server-side socket 17890 was included")
+	}
+}
+
+func TestClassifyProcess(t *testing.T) {
+	cases := []struct {
+		name    string
+		proc    string
+		cmdline string
+		want    uint32
+	}{
+		{"chrome helper", "Google Chrome H", "/Applications/Google Chrome.app/Contents/Frameworks/Google Chrome Framework.framework/Helpers/Google Chrome Helper --type=utility", rules.ProcChrome},
+		{"chrome by procName", "Google Chrome", "", rules.ProcChrome},
+		{"antigravity app", "Antigravity Hel", "/Applications/Antigravity.app/Contents/MacOS/Antigravity", rules.ProcAntigravity},
+		{"antigravity cli", "agy", "/opt/homebrew/bin/agy --serve", rules.ProcAntigravity},
+		{"antigravity cli no ps", "agy", "", rules.ProcAntigravity},
+		{"claude app", "Claude Helper", "/Applications/Claude.app/Contents/MacOS/Claude", rules.ProcClaude},
+		{"claude cli", "claude", "/Users/x/.local/bin/claude --print", rules.ProcClaude},
+		{"codex app", "Codex", "/Applications/Codex.app/Contents/Resources/codex app-server", rules.ProcCodex},
+		{"codex cli", "codex", "/opt/homebrew/bin/codex", rules.ProcCodex},
+		{"chatgpt app", "ChatGPT", "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT", rules.ProcChatGPT},
+		{"gemini app", "Gemini", "/Applications/Gemini.app/Contents/MacOS/Gemini", rules.ProcGemini},
+		{"gemini cli", "gemini", "/opt/homebrew/bin/gemini", rules.ProcGemini},
+		{"gemini node @google/gemini", "node", "/opt/homebrew/bin/node /opt/homebrew/lib/node_modules/@google/gemini-cli/dist/index.js", rules.ProcGemini},
+		{"gemini node gemini-cli", "node", "node /tmp/gemini-cli/index.js", rules.ProcGemini},
+		{"gemini bun /bin/gemini", "bun", "/Users/x/.bun/bin/bun /opt/homebrew/bin/gemini", rules.ProcGemini},
+		{"other node script", "node", "/opt/homebrew/bin/node /tmp/app.js", rules.ProcOther},
+		{"curl", "curl", "/usr/bin/curl https://example.com", rules.ProcOther},
+		{"empty", "", "", rules.ProcOther},
+	}
+	for _, tc := range cases {
+		if got := ClassifyProcess(tc.proc, tc.cmdline); got != tc.want {
+			t.Errorf("%s: ClassifyProcess(%q, %q) = %d, want %d", tc.name, tc.proc, tc.cmdline, got, tc.want)
+		}
+	}
+}
+
+func netstatLine(srcPort, proxyPort uint16, proc string, pid int) string {
+	return fmt.Sprintf(
+		"tcp4       0      0  127.0.0.1.%d        127.0.0.1.%d        ESTABLISHED        100          200  131072  131072 %15s:%d   00102 00000008 0000000001 20000081 04000900      3      0 000004\n",
+		srcPort, proxyPort, proc, pid,
+	)
+}
+
+func TestResolverCachingAndSelf(t *testing.T) {
+	now := time.Date(2026, 12, 5, 12, 0, 0, 0, time.UTC)
+	var mu sync.Mutex
+	curOut := netstatLine(52001, 17890, "claude-tunnel", 999) +
+		netstatLine(52002, 17890, "codex", 1001)
+	var netstatCalls, psCalls int
+	psOut := map[int]string{
+		1001: "/opt/homebrew/bin/codex",
+		1002: "/Applications/ChatGPT.app/Contents/MacOS/ChatGPT",
+	}
+
+	r := NewResolver(17890)
+	r.selfPID = 999
+	r.now = func() time.Time {
+		mu.Lock()
+		defer mu.Unlock()
+		return now
+	}
+	r.runNetstat = func() (string, error) {
+		mu.Lock()
+		netstatCalls++
+		out := curOut
+		mu.Unlock()
+		return out, nil
+	}
+	r.runPS = func(pid int) (string, error) {
+		mu.Lock()
+		psCalls++
+		out := psOut[pid]
+		mu.Unlock()
+		return out, nil
+	}
+
+	// Self PID returns ProcSelf without calling ps.
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52001}); got != rules.ProcSelf {
+		t.Fatalf("self = %d, want ProcSelf", got)
+	}
+	if psCalls != 0 || netstatCalls != 1 {
+		t.Fatalf("calls after self: netstat=%d ps=%d", netstatCalls, psCalls)
+	}
+
+	// Port cache hit within 250ms reuses netstat; triggers 1 ps call for pid 1001.
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52002}); got != rules.ProcCodex {
+		t.Fatalf("codex = %d, want ProcCodex", got)
+	}
+	if netstatCalls != 1 || psCalls != 1 {
+		t.Fatalf("calls after codex: netstat=%d ps=%d", netstatCalls, psCalls)
+	}
+
+	// Cache miss on new port within 250ms refreshes netstat immediately.
+	mu.Lock()
+	curOut += netstatLine(52003, 17890, "ChatGPT", 1002)
+	now = now.Add(50 * time.Millisecond)
+	mu.Unlock()
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52003}); got != rules.ProcChatGPT {
+		t.Fatalf("chatgpt = %d, want ProcChatGPT", got)
+	}
+	if netstatCalls != 2 || psCalls != 2 {
+		t.Fatalf("calls after cache miss: netstat=%d ps=%d", netstatCalls, psCalls)
+	}
+
+	// Port cache expires at >=250ms -> refreshes netstat; pid cache still fresh (<30s) -> no ps call.
+	mu.Lock()
+	now = now.Add(300 * time.Millisecond)
+	mu.Unlock()
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52002}); got != rules.ProcCodex {
+		t.Fatalf("codex cached pid = %d", got)
+	}
+	if netstatCalls != 3 || psCalls != 2 {
+		t.Fatalf("calls after port TTL: netstat=%d ps=%d", netstatCalls, psCalls)
+	}
+
+	// PID cache expires after 30s -> calls ps again.
+	mu.Lock()
+	now = now.Add(31 * time.Second)
+	mu.Unlock()
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52002}); got != rules.ProcCodex {
+		t.Fatalf("codex after pid TTL = %d", got)
+	}
+	if netstatCalls != 4 || psCalls != 3 {
+		t.Fatalf("calls after pid TTL: netstat=%d ps=%d", netstatCalls, psCalls)
+	}
+
+	// PID reuse with a different procName invalidates PID cache immediately.
+	mu.Lock()
+	curOut = netstatLine(52002, 17890, "claude", 1001)
+	psOut[1001] = "/opt/homebrew/bin/claude"
+	now = now.Add(500 * time.Millisecond)
+	mu.Unlock()
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52002}); got != rules.ProcClaude {
+		t.Fatalf("reused pid = %d, want ProcClaude", got)
+	}
+
+	// Errors degrade gracefully to ProcOther.
+	r.runNetstat = func() (string, error) { return "", errors.New("boom") }
+	mu.Lock()
+	now = now.Add(500 * time.Millisecond)
+	mu.Unlock()
+	if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 52002}); got != rules.ProcOther {
+		t.Fatalf("on netstat err = %d, want ProcOther", got)
+	}
+	if got := r.Identify(nil); got != rules.ProcOther {
+		t.Fatalf("nil addr = %d, want ProcOther", got)
+	}
+}
+
+func TestResolverSingleflightAndBoundRace(t *testing.T) {
+	var netstatCalls atomic.Int32
+	entered := make(chan struct{})
+	release := make(chan struct{})
+
+	var out string
+	for i := 0; i < 20; i++ {
+		out += netstatLine(uint16(53000+i), 17890, "claude", 2000+i)
+	}
+
+	r := NewResolver(17890)
+	r.selfPID = 1
+	r.runNetstat = func() (string, error) {
+		if netstatCalls.Add(1) == 1 {
+			close(entered)
+			<-release
+		}
+		return out, nil
+	}
+	r.runPS = func(pid int) (string, error) {
+		return "/opt/homebrew/bin/claude", nil
+	}
+
+	const workers = 20
+	var readyWG, doneWG sync.WaitGroup
+	readyWG.Add(workers)
+	doneWG.Add(workers)
+	results := make([]uint32, workers)
+
+	// Launch first worker to hold singleflight open until all others queue.
+	go func() {
+		defer doneWG.Done()
+		readyWG.Done()
+		results[0] = r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53000})
+	}()
+	<-entered
+	for i := 1; i < workers; i++ {
+		go func(idx int) {
+			defer doneWG.Done()
+			readyWG.Done()
+			results[idx] = r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 53000 + idx})
+		}(i)
+	}
+	readyWG.Wait()
+	// Give waiters a moment to block on call.done before releasing.
+	time.Sleep(15 * time.Millisecond)
+	close(release)
+	doneWG.Wait()
+
+	if calls := netstatCalls.Load(); calls != 1 {
+		t.Fatalf("concurrent netstat calls = %d, want 1", calls)
+	}
+	for i, got := range results {
+		if got != rules.ProcClaude {
+			t.Errorf("worker %d got %d, want ProcClaude", i, got)
+		}
+	}
+
+	// Verify pidCache stays bounded at 256 entries.
+	var bigOut string
+	for i := 0; i < 300; i++ {
+		bigOut += netstatLine(uint16(54000+i), 17890, "codex", 3000+i)
+	}
+	r.runNetstat = func() (string, error) { return bigOut, nil }
+	r.runPS = func(pid int) (string, error) { return "/opt/homebrew/bin/codex", nil }
+	r.mu.Lock()
+	r.portMap = nil
+	r.mu.Unlock()
+	for i := 0; i < 300; i++ {
+		if got := r.Identify(&net.TCPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 54000 + i}); got != rules.ProcCodex {
+			t.Fatalf("entry %d got %d", i, got)
+		}
+	}
+	r.mu.Lock()
+	cacheLen := len(r.pidCache)
+	r.mu.Unlock()
+	if cacheLen > maxPIDCacheEntries {
+		t.Fatalf("pidCache len = %d, want <= %d", cacheLen, maxPIDCacheEntries)
+	}
+}

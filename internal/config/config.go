@@ -87,3 +87,13 @@ func AgentPlistPath(home, label string) string {
 func ClaudeSettingsPath(home string) string {
 	return filepath.Join(home, ".claude", "settings.json")
 }
+
+// CodexConfigPath is the Codex CLI configuration file under home.
+func CodexConfigPath(home string) string {
+	return filepath.Join(home, ".codex", "config.toml")
+}
+
+// GeminiEnvPath is the Gemini CLI environment file under home.
+func GeminiEnvPath(home string) string {
+	return filepath.Join(home, ".gemini", ".env")
+}

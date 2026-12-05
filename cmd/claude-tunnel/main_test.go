@@ -11,11 +11,13 @@ import (
 	"testing"
 	"time"
 
+	"claude-tunnel/internal/appcfg"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
 	"claude-tunnel/internal/status"
+	"claude-tunnel/internal/sysconf"
 	"claude-tunnel/internal/tsn"
 	"claude-tunnel/internal/ui"
 )
@@ -399,7 +401,41 @@ func TestViewParity(t *testing.T) {
 
 func TestMenuSpecs(t *testing.T) {
 	nop := func() {}
-	cs := clientSpec(nop, nop, nop, nop, nop, nop)
+	var toggled []int
+	cs := clientSpec(rules.AppDefault, func(i int) { toggled = append(toggled, i) }, nop, nop, nop, nop, nop, nop)
+	if cs.TogglesHeader != "Через туннель:" {
+		t.Errorf("TogglesHeader = %q, want %q", cs.TogglesHeader, "Через туннель:")
+	}
+	wantToggles := []struct {
+		idx     int
+		title   string
+		checked bool
+	}{
+		{togChrome, "Google Chrome", false},
+		{togAntigravity, "Antigravity", true},
+		{togClaude, "Claude", true},
+		{togCodex, "Codex", true},
+		{togChatGPT, "ChatGPT", true},
+		{togGemini, "Gemini", true},
+	}
+	if len(cs.Toggles) != numToggles || len(cs.Toggles) != len(wantToggles) {
+		t.Fatalf("client toggles len = %d, want %d", len(cs.Toggles), numToggles)
+	}
+	for _, wt := range wantToggles {
+		got := cs.Toggles[wt.idx]
+		if got.Title != wt.title || got.Checked != wt.checked {
+			t.Errorf("toggle %d = (%q, %v), want (%q, %v)", wt.idx, got.Title, got.Checked, wt.title, wt.checked)
+		}
+		got.Fn()
+	}
+	if len(toggled) != numToggles {
+		t.Errorf("toggle callbacks invoked %d times, want %d", len(toggled), numToggles)
+	}
+	csCustom := clientSpec(rules.AppChrome|rules.AppCodex, nil, nop, nop, nop, nop, nop, nop)
+	if !csCustom.Toggles[togChrome].Checked || csCustom.Toggles[togClaude].Checked || !csCustom.Toggles[togCodex].Checked {
+		t.Errorf("custom mask checked states wrong: %+v", csCustom.Toggles)
+	}
+
 	titles := []string{}
 	for _, a := range cs.Actions {
 		titles = append(titles, a.Title)
@@ -454,15 +490,20 @@ type fakeHandle struct {
 	title   string
 	lines   map[int]string
 	login   string
+	toggles map[int]bool
 	visible map[int]bool
 }
 
 func newFakeHandle() *fakeHandle {
-	return &fakeHandle{lines: map[int]string{}, visible: map[int]bool{srvActDisable: true, srvActEnable: false, srvActQuit: true}}
+	return &fakeHandle{
+		lines:   map[int]string{},
+		toggles: map[int]bool{},
+		visible: map[int]bool{srvActDisable: true, srvActEnable: false, srvActQuit: true},
+	}
 }
 
-func (f *fakeHandle) SetIcon(icon ui.Icon)   { f.mu.Lock(); f.icon = icon; f.mu.Unlock() }
-func (f *fakeHandle) SetTitle(text string)   { f.mu.Lock(); f.title = text; f.mu.Unlock() }
+func (f *fakeHandle) SetIcon(icon ui.Icon)     { f.mu.Lock(); f.icon = icon; f.mu.Unlock() }
+func (f *fakeHandle) SetTitle(text string)     { f.mu.Lock(); f.title = text; f.mu.Unlock() }
 func (f *fakeHandle) SetLine(i int, text string) {
 	f.mu.Lock()
 	f.lines[i] = text
@@ -472,6 +513,11 @@ func (f *fakeHandle) SetLogin(url string) { f.mu.Lock(); f.login = url; f.mu.Unl
 func (f *fakeHandle) SetActionVisible(i int, v bool) {
 	f.mu.Lock()
 	f.visible[i] = v
+	f.mu.Unlock()
+}
+func (f *fakeHandle) SetToggleChecked(i int, checked bool) {
+	f.mu.Lock()
+	f.toggles[i] = checked
 	f.mu.Unlock()
 }
 
@@ -912,5 +958,103 @@ func TestReportInput(t *testing.T) {
 	in := reportInput(r, reportMeta{Version: "0.2.0"}, []string{"log"})
 	if in.TSState != "ошибка: tunnel not running" || len(in.PAC) != 1 || in.PAC[0].State != report.PACOther || in.Version != "0.2.0" || in.LogTail[0] != "log" {
 		t.Fatalf("%+v", in)
+	}
+}
+
+func TestClientToggleApp(t *testing.T) {
+	tmp := t.TempDir()
+	stateDir := filepath.Join(tmp, "state")
+	appsPath := filepath.Join(stateDir, appcfg.AppsFileName)
+	home := filepath.Join(tmp, "home")
+	codexDir := filepath.Join(home, ".codex")
+	geminiDir := filepath.Join(home, ".gemini")
+	claudeDir := filepath.Join(home, ".claude")
+	for _, d := range []string{stateDir, codexDir, geminiDir, claudeDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	installedPath := filepath.Join(stateDir, "installed.json")
+	if err := os.WriteFile(installedPath, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	codexCfg := filepath.Join(codexDir, "config.toml")
+	if err := os.WriteFile(codexCfg, []byte("model = \"o3\"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	geminiEnv := filepath.Join(geminiDir, ".env")
+	if err := os.WriteFile(geminiEnv, []byte("GEMINI_API_KEY=x\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	claudeSettings := filepath.Join(claudeDir, "settings.json")
+	if err := os.WriteFile(claudeSettings, []byte(`{"model":"opus"}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	h := newFakeHandle()
+	c := &client{
+		allowed:  true,
+		appsPath: appsPath,
+		mask:     rules.AppDefault,
+		h:        h,
+		paths: sysconf.Paths{
+			Settings:    claudeSettings,
+			CodexConfig: codexCfg,
+			GeminiEnv:   geminiEnv,
+			BackupDir:   filepath.Join(stateDir, "backup"),
+			Installed:   installedPath,
+		},
+	}
+	c.syncAppConfigs(c.currentMask())
+
+	// Initially Chrome is OFF, Codex & Gemini & Claude are ON.
+	if b, err := os.ReadFile(codexCfg); err != nil || !strings.Contains(string(b), "respect_system_proxy = true") {
+		t.Fatalf("codex not enabled on sync: %v\n%s", err, b)
+	}
+	if b, err := os.ReadFile(geminiEnv); err != nil || !strings.Contains(string(b), "HTTPS_PROXY="+config.ClientProxyURL) {
+		t.Fatalf("gemini not enabled on sync: %v\n%s", err, b)
+	}
+
+	// Toggle Chrome ON.
+	c.toggleApp(togChrome)
+	h.mu.Lock()
+	chromeChecked := h.toggles[togChrome]
+	h.mu.Unlock()
+	if !chromeChecked {
+		t.Fatal("fakeHandle toggle Chrome not checked")
+	}
+	wantMask := rules.AppDefault | rules.AppChrome
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask = %d, want %d", got, wantMask)
+	}
+	saved, err := appcfg.LoadMask(appsPath)
+	if err != nil || saved != wantMask {
+		t.Fatalf("saved mask = %d, %v; want %d", saved, err, wantMask)
+	}
+
+	// Toggle Codex OFF -> restores codex config.toml and updates apps.json.
+	c.toggleApp(togCodex)
+	h.mu.Lock()
+	codexChecked := h.toggles[togCodex]
+	h.mu.Unlock()
+	if codexChecked {
+		t.Fatal("fakeHandle toggle Codex still checked")
+	}
+	wantMask &^= rules.AppCodex
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask after codex off = %d, want %d", got, wantMask)
+	}
+	if saved, err := appcfg.LoadMask(appsPath); err != nil || saved != wantMask {
+		t.Fatalf("saved mask = %d, %v; want %d", saved, err, wantMask)
+	}
+	if b, _ := os.ReadFile(codexCfg); strings.Contains(string(b), "respect_system_proxy") {
+		t.Fatalf("codex config not restored after toggle off:\n%s", b)
+	}
+
+	// Out-of-bounds index is a safe no-op.
+	c.toggleApp(-1)
+	c.toggleApp(numToggles)
+	if c.currentMask() != wantMask {
+		t.Fatal("out-of-bounds toggle changed mask")
 	}
 }

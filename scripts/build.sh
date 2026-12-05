@@ -25,7 +25,7 @@ CLIENT="$BUILD/Claude Tunnel.app"
 SERVER="$BUILD/Claude Tunnel Server.app"
 DIST="$BUILD/dist/Claude Tunnel"
 ZIP="$BUILD/Claude-Tunnel.zip"
-VERSION="${VERSION:-0.5.0}"
+VERSION="${VERSION:-0.6.0}"
 NO_SEED="${NO_SEED:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
 

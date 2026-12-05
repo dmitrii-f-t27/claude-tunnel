@@ -21,12 +21,21 @@ type Action struct {
 	Hidden bool // start hidden; see Handle.SetActionVisible
 }
 
-// Spec describes a menu: a title, status lines (not clickable), a hidden
-// login item, then the actions.
-type Spec struct {
+// Toggle is one checkable menu item. Fn runs on its own goroutine.
+type Toggle struct {
 	Title   string
-	Lines   []string
-	Actions []Action
+	Checked bool
+	Fn      func()
+}
+
+// Spec describes a menu: a title, status lines (not clickable), a hidden
+// login item, optional checkable toggles, then the actions.
+type Spec struct {
+	Title         string
+	Lines         []string
+	TogglesHeader string
+	Toggles       []Toggle
+	Actions       []Action
 }
 
 // Icon is the menu-bar icon shown next to the title.
@@ -48,10 +57,13 @@ type Handle interface {
 	SetLogin(url string)
 	// SetActionVisible shows or hides action i.
 	SetActionVisible(i int, visible bool)
+	// SetToggleChecked updates the checkmark state of toggle i.
+	SetToggleChecked(i int, checked bool)
 }
 
 type tray struct {
 	lines   []*systray.MenuItem
+	toggles []*systray.MenuItem
 	actions []*systray.MenuItem
 	login   *systray.MenuItem
 
@@ -60,17 +72,17 @@ type tray struct {
 	title          string
 	lineTexts      []string
 	url            string
+	togglesChecked []bool
 	actionsVisible []bool
 }
 
 func (t *tray) SetIcon(icon Icon) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if icon == t.icon {
-		t.mu.Unlock()
 		return
 	}
 	t.icon = icon
-	t.mu.Unlock()
 
 	switch icon {
 	case IconCheckTemplate:
@@ -87,24 +99,22 @@ func (t *tray) SetIcon(icon Icon) {
 
 func (t *tray) SetTitle(text string) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if text == t.title {
-		t.mu.Unlock()
 		return
 	}
 	t.title = text
-	t.mu.Unlock()
 	systray.SetTitle(text)
 }
 
 func (t *tray) SetLine(i int, text string) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if i < 0 || i >= len(t.lines) || t.lineTexts[i] == text {
-		t.mu.Unlock()
 		return
 	}
 	t.lineTexts[i] = text
 	it := t.lines[i]
-	t.mu.Unlock()
 
 	if text == "" {
 		it.Hide()
@@ -116,18 +126,32 @@ func (t *tray) SetLine(i int, text string) {
 
 func (t *tray) SetActionVisible(i int, visible bool) {
 	t.mu.Lock()
+	defer t.mu.Unlock()
 	if i < 0 || i >= len(t.actions) || t.actionsVisible[i] == visible {
-		t.mu.Unlock()
 		return
 	}
 	t.actionsVisible[i] = visible
 	it := t.actions[i]
-	t.mu.Unlock()
 
 	if visible {
 		it.Show()
 	} else {
 		it.Hide()
+	}
+}
+
+func (t *tray) SetToggleChecked(i int, checked bool) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if i < 0 || i >= len(t.toggles) || t.togglesChecked[i] == checked {
+		return
+	}
+	t.togglesChecked[i] = checked
+	it := t.toggles[i]
+	if checked {
+		it.Check()
+	} else {
+		it.Uncheck()
 	}
 }
 
@@ -162,6 +186,7 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 		t := &tray{
 			title:          spec.Title,
 			lineTexts:      append([]string(nil), spec.Lines...),
+			togglesChecked: make([]bool, len(spec.Toggles)),
 			actionsVisible: make([]bool, len(spec.Actions)),
 		}
 		for _, l := range spec.Lines {
@@ -182,6 +207,26 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 				openURL(u)
 			}
 		}()
+		if len(spec.Toggles) > 0 {
+			systray.AddSeparator()
+			if spec.TogglesHeader != "" {
+				hdr := systray.AddMenuItem(spec.TogglesHeader, "")
+				hdr.Disable()
+			}
+			for i, tg := range spec.Toggles {
+				t.togglesChecked[i] = tg.Checked
+				it := systray.AddMenuItemCheckbox(tg.Title, "", tg.Checked)
+				t.toggles = append(t.toggles, it)
+				fn := tg.Fn
+				go func() {
+					for range it.ClickedCh {
+						if fn != nil {
+							fn()
+						}
+					}
+				}()
+			}
+		}
 		if len(spec.Actions) > 0 {
 			systray.AddSeparator()
 		}
@@ -239,6 +284,7 @@ type headless struct {
 	title   string
 	lines   []string
 	url     string
+	toggles []bool
 	actions []bool
 }
 
@@ -246,6 +292,9 @@ type headless struct {
 // menu.
 func Headless(spec Spec, logf func(format string, args ...any)) Handle {
 	h := &headless{logf: logf, title: spec.Title, lines: append([]string(nil), spec.Lines...)}
+	for _, tg := range spec.Toggles {
+		h.toggles = append(h.toggles, tg.Checked)
+	}
 	for _, a := range spec.Actions {
 		h.actions = append(h.actions, !a.Hidden)
 	}
@@ -283,6 +332,14 @@ func (h *headless) SetActionVisible(i int, visible bool) {
 	defer h.mu.Unlock()
 	if i >= 0 && i < len(h.actions) {
 		h.actions[i] = visible
+	}
+}
+
+func (h *headless) SetToggleChecked(i int, checked bool) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if i >= 0 && i < len(h.toggles) {
+		h.toggles[i] = checked
 	}
 }
 

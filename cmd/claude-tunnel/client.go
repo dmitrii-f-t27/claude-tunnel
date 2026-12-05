@@ -17,11 +17,14 @@ import (
 	"syscall"
 	"time"
 
+	"claude-tunnel/internal/appcfg"
+	"claude-tunnel/internal/claudecfg"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/forward"
 	"claude-tunnel/internal/hostguard"
 	"claude-tunnel/internal/lock"
 	"claude-tunnel/internal/pac"
+	"claude-tunnel/internal/procid"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
 	"claude-tunnel/internal/seed"
@@ -207,17 +210,107 @@ type client struct {
 	serverAddr string
 	addrSource int // rules.Addr*
 	stateDir   string
+	appsPath   string
 	logPath    string
 	reportPath string
 	exe        string
 
 	checking sync.Mutex
 	applying sync.Mutex
+	cfgMu    sync.Mutex
+
+	maskMu sync.RWMutex
+	mask   uint32
 
 	mu                sync.Mutex
 	protectionMissing bool
 
-	h ui.Handle
+	h    ui.Handle
+	quit func()
+}
+
+func (c *client) currentMask() uint32 {
+	c.maskMu.RLock()
+	m := c.mask
+	c.maskMu.RUnlock()
+	return m
+}
+
+func (c *client) toggleApp(idx int) {
+	if idx < 0 || idx >= len(clientToggles) {
+		return
+	}
+	bit := clientToggles[idx].bit
+	c.maskMu.Lock()
+	c.mask ^= bit
+	checked := c.mask&bit != 0
+	c.maskMu.Unlock()
+
+	if c.h != nil {
+		c.h.SetToggleChecked(idx, checked)
+	}
+	if c.logger != nil {
+		c.logger.Printf("client: app %s -> %v", clientToggles[idx].title, checked)
+	}
+
+	c.cfgMu.Lock()
+	latest := c.currentMask()
+	if c.appsPath != "" {
+		if err := appcfg.SaveMask(c.appsPath, latest); err != nil && c.logger != nil {
+			c.logger.Printf("client: save %s: %v", c.appsPath, err)
+		}
+	}
+	if c.allowed && sysconf.IsInstalled(c.paths) {
+		c.syncAppConfigsLocked(latest)
+	}
+	c.cfgMu.Unlock()
+
+	if idx == togClaude && c.tun != nil && c.allowed && sysconf.IsInstalled(c.paths) && c.h != nil {
+		c.check()
+	}
+}
+
+func (c *client) syncAppConfigs(mask uint32) {
+	c.cfgMu.Lock()
+	defer c.cfgMu.Unlock()
+	c.syncAppConfigsLocked(mask)
+}
+
+func (c *client) syncAppConfigsLocked(mask uint32) {
+	if !c.allowed || !sysconf.IsInstalled(c.paths) {
+		return
+	}
+	var err error
+	if c.paths.Settings != "" {
+		if mask&rules.AppClaude != 0 {
+			err = claudecfg.Apply(c.paths.Settings, config.ClientProxyURL, c.paths.BackupDir)
+		} else {
+			err = claudecfg.Restore(c.paths.Settings, c.paths.BackupDir)
+		}
+		if err != nil && c.logger != nil {
+			c.logger.Printf("client: sync claude config: %v", err)
+		}
+	}
+	if c.paths.CodexConfig != "" {
+		if mask&rules.AppCodex != 0 {
+			err = appcfg.ApplyCodex(c.paths.CodexConfig, c.paths.BackupDir)
+		} else {
+			err = appcfg.RestoreCodex(c.paths.CodexConfig, c.paths.BackupDir)
+		}
+		if err != nil && c.logger != nil {
+			c.logger.Printf("client: sync codex config: %v", err)
+		}
+	}
+	if c.paths.GeminiEnv != "" {
+		if mask&rules.AppGemini != 0 {
+			err = appcfg.ApplyGemini(c.paths.GeminiEnv, config.ClientProxyURL, c.paths.BackupDir)
+		} else {
+			err = appcfg.RestoreGemini(c.paths.GeminiEnv, c.paths.BackupDir)
+		}
+		if err != nil && c.logger != nil {
+			c.logger.Printf("client: sync gemini config: %v", err)
+		}
+	}
 }
 
 func (c *client) setProtectionMissing(v bool) {
@@ -328,6 +421,12 @@ func (c *client) checkWait() checkResult {
 // watch runs check at start, on every tunnel state change and every
 // minute (rules.WatchEvery ticks of 5 s), until done.
 func (c *client) watch(done <-chan struct{}) {
+	bundled := inBundle(c.exe)
+	var startID fileID
+	var startOK bool
+	if bundled {
+		startID, startOK = fileIdentity(c.exe)
+	}
 	c.check()
 	t := time.NewTicker(5 * time.Second)
 	defer t.Stop()
@@ -337,6 +436,16 @@ func (c *client) watch(done <-chan struct{}) {
 		case <-done:
 			return
 		case <-t.C:
+		}
+		if bundled {
+			curID, curOK := fileIdentity(c.exe)
+			if exeStale(startID, startOK, curID, curOK) {
+				c.logger.Printf("client: executable changed or missing (%s); exiting", c.exe)
+				if c.quit != nil {
+					c.quit()
+				}
+				return
+			}
 		}
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		state, _, _, err := c.tun.status(ctx)
@@ -365,6 +474,7 @@ func (c *client) applySystem() {
 	} else {
 		c.logger.Printf("client: system changes applied")
 		c.setProtectionMissing(false)
+		c.syncAppConfigs(c.currentMask())
 	}
 	c.checkWait()
 }
@@ -430,7 +540,7 @@ func runClient(o options, exe string) int {
 		mayStart: func() bool {
 			return hostAllowed(res, func() (string, error) { return hostguard.ID(hostguard.RunIoreg) })
 		},
-		translocated: rules.ClientBadPlace(isTranslocated(exe), inBundle(exe), readOnlyVolume(exe)),
+		translocated: rules.ClientBadPlace(isTranslocated(exe), inBundle(exe), readOnlyVolume(exe), externalVolume(exe)),
 		ready: func() error {
 			logger = newLogger("client", o.headless)
 			tun.logf = logger.Printf
@@ -513,6 +623,33 @@ func runClient(o options, exe string) int {
 	logger.Printf("client: version %s (%s), state dir %s, server %s, proxy %s, PAC %s, seeded %v",
 		version, buildDate, stateDir, serverAddr, config.ClientProxyAddr, config.PACURL, exists(seedFile))
 
+	appsPath := filepath.Join(stateDir, appcfg.AppsFileName)
+	initialMask, err := appcfg.LoadMask(appsPath)
+	if err != nil {
+		logger.Printf("client: load %s: %v; using default", appsPath, err)
+		initialMask = rules.AppDefault
+	}
+
+	c := &client{
+		logger:     logger,
+		tun:        tun,
+		http:       status.NewClient(config.ClientProxyAddr),
+		settings:   config.ClaudeSettingsPath(home),
+		runner:     runner,
+		paths:      paths,
+		allowed:    allowed,
+		seeded:     exists(seedFile),
+		serverAddr: serverAddr,
+		addrSource: addrSource,
+		stateDir:   stateDir,
+		appsPath:   appsPath,
+		logPath:    filepath.Join(config.LogDir(home), "client.log"),
+		reportPath: filepath.Join(config.LogDir(home), "report.txt"),
+		exe:        exe,
+		mask:       initialMask,
+	}
+
+	procResolver := procid.NewResolver(uint16(rules.ClientProxyPort))
 	go func() {
 		err := (&forward.Forwarder{
 			Dial: func(ctx context.Context) (net.Conn, error) {
@@ -525,6 +662,11 @@ func runClient(o options, exe string) int {
 					}
 				}
 				return tun.dial(ctx, addr)
+			},
+			ShouldTunnel: func(clientAddr net.Addr, host string) bool {
+				procKind := procResolver.Identify(clientAddr)
+				domainApp := appcfg.DomainAppMask(host)
+				return rules.ClientShouldTunnel(c.currentMask(), procKind, domainApp)
 			},
 			Logf: logger.Printf,
 		}).Serve(fl)
@@ -539,23 +681,6 @@ func runClient(o options, exe string) int {
 		logger.Printf("client: PAC server stopped: %v", err)
 	}()
 
-	c := &client{
-		logger:     logger,
-		tun:        tun,
-		http:       status.NewClient(config.ClientProxyAddr),
-		settings:   config.ClaudeSettingsPath(home),
-		runner:     runner,
-		paths:      paths,
-		allowed:    allowed,
-		seeded:     exists(seedFile),
-		serverAddr: serverAddr,
-		addrSource: addrSource,
-		stateDir:   stateDir,
-		logPath:    filepath.Join(config.LogDir(home), "client.log"),
-		reportPath: filepath.Join(config.LogDir(home), "report.txt"),
-		exe:        exe,
-	}
-
 	stop := make(chan struct{})
 	var quitOnce sync.Once
 	quit := func() {
@@ -566,6 +691,7 @@ func runClient(o options, exe string) int {
 			}
 		})
 	}
+	c.quit = quit
 	cleanup := func() {
 		fl.Close()
 		pacSrv.Close()
@@ -593,9 +719,12 @@ func runClient(o options, exe string) int {
 		}
 		c.check()
 	}
-	spec := clientSpec(reconnect, c.check, c.copyReport, c.applySystem, undo, quit)
+	spec := clientSpec(initialMask, c.toggleApp, reconnect, c.check, c.copyReport, c.applySystem, undo, quit)
 	begin := func(h ui.Handle) {
 		c.h = h
+		if allowed && sysconf.IsInstalled(paths) {
+			c.syncAppConfigs(c.currentMask())
+		}
 		go c.watch(stop)
 		if rules.ClientAutoApply(allowed, sysconf.IsInstalled(paths)) {
 			go c.applySystem()
