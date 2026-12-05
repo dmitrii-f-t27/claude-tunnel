@@ -204,6 +204,25 @@ func extractBaseExe(procName, cmdline string) string {
 	return baseNameCrossPlatform(s)
 }
 
+func startsWithVersionToken(after string) bool {
+	if after == "" {
+		return false
+	}
+	if after[0] >= '0' && after[0] <= '9' {
+		return true
+	}
+	return after[0] == 'v' && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
+}
+
+func isSelfVersionedName(s string) bool {
+	if after, ok := strings.CutPrefix(s, "t-"); ok {
+		return startsWithVersionToken(after)
+	}
+	return strings.HasPrefix(s, "claude-tunnel-") ||
+		strings.HasPrefix(s, "claude tunnel-") ||
+		strings.HasPrefix(s, "ternaratunnel-")
+}
+
 // ClassifyProcess maps a netstat/socket process name and command line / exe
 // path to a rules.Proc* constant. cmdline is inspected in memory only and
 // never logged.
@@ -214,10 +233,13 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 	procLower := strings.TrimSuffix(rawProc, ".exe")
 	base := strings.TrimSuffix(rawBase, ".exe")
 
-	// Recognize our own binary names as ProcSelf (and never as Claude Desktop).
+	// Recognize our own binary names (including versioned releases and bundle paths) as ProcSelf.
 	if rawBase == "t.exe" || rawProc == "t.exe" ||
 		base == "ternaratunnel" || base == "claude tunnel" || base == "claude-tunnel" ||
-		procLower == "ternaratunnel" || procLower == "claude tunnel" || procLower == "claude-tunnel" {
+		procLower == "ternaratunnel" || procLower == "claude tunnel" || procLower == "claude-tunnel" ||
+		isSelfVersionedName(base) || isSelfVersionedName(procLower) ||
+		strings.Contains(cmdLower, "/ternaratunnel.app/") ||
+		strings.Contains(cmdLower, "/claude tunnel.app/") {
 		return rules.ProcSelf
 	}
 	if strings.Contains(cmdLower, "/google chrome.app/") || procName == "Google Chrome" ||

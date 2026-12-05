@@ -1,16 +1,16 @@
 #!/bin/bash
-# Build Claude Tunnel and assemble, in build/:
-#   claude-tunnel              universal binary (bare; -print-host-id, dev runs)
-#   Claude Tunnel.app          client, universal (arm64 + x86_64), macOS 13+
-#   Claude Tunnel Server.app   server, arm64
-#   СЕРВЕР.txt                 server notes (copy of packaging/SERVER-ru.txt)
-#   dist/Claude Tunnel/        client app + КАК УСТАНОВИТЬ.txt + Лицензии/
-#   Claude-Tunnel.zip          the dist folder, for delivery
+# Build TernaraTunnel and assemble, in build/:
+#   claude-tunnel                    universal binary (bare; -print-host-id, dev runs)
+#   TernaraTunnel.app                client, universal (arm64 + x86_64), macOS 13+
+#   Claude Tunnel Server.app         server, arm64
+#   СЕРВЕР.txt                       server notes (copy of packaging/SERVER-ru.txt)
+#   dist/TernaraTunnel/              client app + КАК УСТАНОВИТЬ.txt + Лицензии/
+#   TernaraTunnel-<version>-macOS.zip  the dist folder, for delivery
 # A seeded client bundle and the zip hold a node key: never commit them
 # and never share them.
 # NO_SEED=1 skips every file of build/seed/ (node state, server-addr,
 # forbidden-hosts): an unseeded build, the input of scripts/make-dmg.sh,
-# which makes build/Claude-Tunnel-<version>.dmg with both apps.
+# which makes build/TernaraTunnel-<version>.dmg with both apps.
 # VERSION must equal CFBundleShortVersionString of both packaging plists.
 set -euo pipefail
 
@@ -21,11 +21,11 @@ SEED="$BUILD/seed"
 ARM="$BUILD/claude-tunnel-arm64"
 AMD="$BUILD/claude-tunnel-amd64"
 UNI="$BUILD/claude-tunnel"
-CLIENT="$BUILD/Claude Tunnel.app"
+VERSION="${VERSION:-0.12.0}"
+CLIENT="$BUILD/TernaraTunnel.app"
 SERVER="$BUILD/Claude Tunnel Server.app"
-DIST="$BUILD/dist/Claude Tunnel"
-ZIP="$BUILD/Claude-Tunnel.zip"
-VERSION="${VERSION:-0.11.0}"
+DIST="$BUILD/dist/TernaraTunnel"
+ZIP="$BUILD/TernaraTunnel-$VERSION-macOS.zip"
 NO_SEED="${NO_SEED:-}"
 BRIDGES_FILE="${BRIDGES_FILE:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
@@ -132,9 +132,9 @@ for app in "$CLIENT" "$SERVER"; do
 done
 
 echo "==> dist"
-rm -rf "$BUILD/dist" "$ZIP"
+rm -rf "$BUILD/dist" "$ZIP" "$BUILD/Claude Tunnel.app" "$BUILD/Claude-Tunnel.zip"
 mkdir -p "$DIST/Лицензии"
-ditto "$CLIENT" "$DIST/Claude Tunnel.app"
+ditto "$CLIENT" "$DIST/TernaraTunnel.app"
 cp "$ROOT/packaging/INSTALL-ru.txt" "$DIST/КАК УСТАНОВИТЬ.txt"
 cp "$ROOT/docs/THIRD-PARTY.md" "$DIST/Лицензии/THIRD-PARTY.md"
 

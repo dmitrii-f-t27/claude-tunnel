@@ -244,6 +244,9 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ClientTryTSFirst", ClientTryTSFirst(false, false) &&
 		!ClientTryTSFirst(false, true) && ClientTryTSFirst(true, false) &&
 		ClientTryTSFirst(true, true))
+	check("ClientSeedReplace", ClientSeedReplace(false, false) &&
+		ClientSeedReplace(false, true) && ClientSeedReplace(true, false) &&
+		!ClientSeedReplace(true, true))
 
 	// Server.
 	check("ServerNextMode", ServerNextMode(ModeOn, ActDisable) == ModeOff && ServerNextMode(ModeOff, ActEnable) == ModeOn &&

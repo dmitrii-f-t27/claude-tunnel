@@ -1,9 +1,12 @@
 package main
 
 import (
+	"bufio"
 	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"log"
 	"net"
@@ -25,6 +28,7 @@ import (
 	"claude-tunnel/internal/lock"
 	"claude-tunnel/internal/pac"
 	"claude-tunnel/internal/procid"
+	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
 	"claude-tunnel/internal/seed"
@@ -66,12 +70,28 @@ func clientMayStart(listExists bool, id string, idErr error, list []byte) bool {
 	return rules.ClientMayStart(listExists, idErr != nil, listed)
 }
 
-// hostAllowed reads Resources/forbidden-hosts and decides. hostID runs
-// only when the list exists.
+func decodeEmbeddedBase64(raw string) ([]byte, error) {
+	s := strings.TrimSpace(raw)
+	if b, err := base64.StdEncoding.DecodeString(s); err == nil {
+		return b, nil
+	}
+	return base64.RawStdEncoding.DecodeString(s)
+}
+
+// hostAllowed reads Resources/forbidden-hosts (or embeddedForbiddenHosts when
+// missing) and decides. hostID runs only when a list exists.
 func hostAllowed(resources string, hostID func() (string, error)) bool {
 	list, err := os.ReadFile(filepath.Join(resources, "forbidden-hosts"))
 	if errors.Is(err, fs.ErrNotExist) {
-		return clientMayStart(false, "", nil, nil)
+		if strings.TrimSpace(embeddedForbiddenHosts) == "" {
+			return clientMayStart(false, "", nil, nil)
+		}
+		decoded, derr := decodeEmbeddedBase64(embeddedForbiddenHosts)
+		if derr != nil {
+			return clientMayStart(true, "", derr, nil)
+		}
+		id, idErr := hostID()
+		return clientMayStart(true, id, idErr, decoded)
 	}
 	if err != nil {
 		return clientMayStart(true, "", err, nil)
@@ -384,6 +404,10 @@ func (c *client) collect(ctx context.Context) checkResult {
 		} else {
 			r.TunnelOK = true
 			r.ActiveBridge = c.getActiveBridge()
+			c.syncBridgesFromServer(ctx)
+			if c.bridges != nil {
+				r.Bridges = c.bridges.EnabledSummary()
+			}
 		}
 	} else {
 		r.TunnelErr = "tailscale: " + word(state != "", state, r.StateErr)
@@ -538,7 +562,104 @@ func (c *client) copyReport() {
 	c.h.SetLine(lineAlert, reportCopied)
 }
 
+func bridgesEqual(a, b []bridge.Bridge) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := range a {
+		if a[i].Name != b[i].Name || a[i].URL != b[i].URL || a[i].Secret != b[i].Secret || a[i].Enabled != b[i].Enabled {
+			return false
+		}
+	}
+	return true
+}
+
+func syncBridgesFromProxy(ctx context.Context, proxyAddr string, dialer *bridge.ClientDialer, bridgesFile string, logger *log.Logger) (count int, updated bool, ok bool) {
+	if dialer == nil {
+		return 0, false, false
+	}
+	sctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+
+	var d net.Dialer
+	conn, err := d.DialContext(sctx, "tcp", proxyAddr)
+	if err != nil {
+		return 0, false, false
+	}
+	defer conn.Close()
+	if dl, hasDL := sctx.Deadline(); hasDL {
+		_ = conn.SetDeadline(dl)
+	}
+
+	req := fmt.Sprintf("CONNECT %s:443 HTTP/1.1\r\nHost: %s:443\r\n\r\n", proxy.BridgeConfigHost, proxy.BridgeConfigHost)
+	if _, err := io.WriteString(conn, req); err != nil {
+		return 0, false, false
+	}
+	br := bufio.NewReader(conn)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil || resp.StatusCode != http.StatusOK {
+		return 0, false, false
+	}
+
+	body, err := io.ReadAll(io.LimitReader(br, 64<<10))
+	if err != nil {
+		return 0, false, false
+	}
+	trimmed := strings.TrimSpace(string(body))
+	if trimmed == "" {
+		return 0, false, true
+	}
+	parsed, err := bridge.ParseInput(trimmed)
+	if err != nil {
+		if logger != nil {
+			logger.Printf("client: parse server bridges failed")
+		}
+		return 0, false, false
+	}
+
+	existing := dialer.Bridges()
+	merged := bridge.Merge(existing, parsed)
+	if bridgesEqual(existing, merged) {
+		return len(parsed), false, true
+	}
+	if bridgesFile != "" {
+		if err := bridge.SaveFile(bridgesFile, merged); err != nil {
+			if logger != nil {
+				logger.Printf("client: save %s: %v", bridge.FileName, err)
+			}
+			return len(parsed), false, false
+		}
+	}
+	dialer.SetBridges(merged)
+	if logger != nil {
+		logger.Printf("client: synced %d bridge(s) from server", len(parsed))
+	}
+	return len(parsed), true, true
+}
+
+func (c *client) syncBridgesFromServer(ctx context.Context) (count int, updated bool, ok bool) {
+	return syncBridgesFromProxy(ctx, config.ClientProxyAddr, c.bridges, c.bridgesFile, c.logger)
+}
+
 func (c *client) importBridges() {
+	sctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	count, updated, ok := c.syncBridgesFromServer(sctx)
+	cancel()
+	if ok && count > 0 {
+		c.check()
+		msg := fmt.Sprintf("Мосты РФ получены с сервера (%d)", count)
+		if !updated {
+			msg = fmt.Sprintf("Мосты РФ актуальны (%d)", count)
+		}
+		if c.h != nil {
+			c.h.SetLine(lineAlert, msg)
+		}
+		if !c.headless && c.notice != nil {
+			c.notice(msg)
+		}
+		return
+	}
+
 	clip, err := pbpaste()
 	if err != nil {
 		c.logger.Printf("client: clipboard read: %v", err)
@@ -551,7 +672,7 @@ func (c *client) importBridges() {
 	if err != nil {
 		c.logger.Printf("client: parse bridges from clipboard: %v", err)
 		if !c.headless && c.notice != nil {
-			c.notice("В буфере обмена нет корректной ссылки ctbridge:// или конфигурации мостов.\n\nСкопируйте ключ в меню CTS («Скопировать ключ мостов для клиента») и повторите.")
+			c.notice("На сервере пока нет мостов, а в буфере обмена нет ссылки ctbridge://.\n\nПодключите мост в CTS или скопируйте ключ вручную.")
 		}
 		return
 	}
@@ -576,10 +697,14 @@ func (c *client) importBridges() {
 		summary = c.bridges.EnabledSummary()
 	}
 	c.logger.Printf("client: bridges updated from clipboard (%d total: %s)", len(merged), strings.Join(summary, ", "))
-	if !c.headless && c.notice != nil {
-		c.notice(fmt.Sprintf("Мосты РФ подключены (%d). Проверяем соединение…", len(merged)))
-	}
 	c.check()
+	msg := fmt.Sprintf("Мосты РФ подключены (%d)", len(merged))
+	if c.h != nil {
+		c.h.SetLine(lineAlert, msg)
+	}
+	if !c.headless && c.notice != nil {
+		c.notice(msg)
+	}
 }
 
 func runClient(o options, exe string) int {
@@ -593,6 +718,11 @@ func runClient(o options, exe string) int {
 	}
 	res := resourcesDir(exe)
 	seedFile := filepath.Join(res, "seed", seed.StateName)
+	var embeddedSeedBytes []byte
+	var embeddedSeedErr error
+	if strings.TrimSpace(embeddedSeed) != "" {
+		embeddedSeedBytes, embeddedSeedErr = decodeEmbeddedBase64(embeddedSeed)
+	}
 
 	var (
 		logger *log.Logger
@@ -644,6 +774,16 @@ func runClient(o options, exe string) int {
 			return nil
 		},
 		seed: func() {
+			if embeddedSeedErr != nil {
+				logger.Printf("client: decode embedded seed failed")
+				return
+			}
+			if len(embeddedSeedBytes) > 0 {
+				if err := seed.EnsureEmbedded(stateDir, embeddedSeedBytes); err != nil {
+					logger.Printf("client: embedded seed: %v", err)
+				}
+				return
+			}
 			if err := seed.EnsureState(stateDir, seedFile); err != nil {
 				logger.Printf("client: seed: %v", err)
 			}
@@ -687,9 +827,10 @@ func runClient(o options, exe string) int {
 	if !allowed {
 		logger.Printf("client: system changes disabled (-no-system, %s, server machine or translocated)", config.NoSystemEnv)
 	}
+	seeded := exists(seedFile) || len(embeddedSeedBytes) > 0
 	serverAddr, addrSource := pickServerAddr(o, res)
 	logger.Printf("client: version %s (%s), state dir %s, server %s, proxy %s, PAC %s, seeded %v",
-		version, buildDate, stateDir, serverAddr, config.ClientProxyAddr, config.PACURL, exists(seedFile))
+		version, buildDate, stateDir, serverAddr, config.ClientProxyAddr, config.PACURL, seeded)
 
 	appsPath := filepath.Join(stateDir, appcfg.AppsFileName)
 	initialMask, err := appcfg.LoadMask(appsPath)
@@ -730,7 +871,7 @@ func runClient(o options, exe string) int {
 		runner:      runner,
 		paths:       paths,
 		allowed:     allowed,
-		seeded:      exists(seedFile),
+		seeded:      seeded,
 		serverAddr:  serverAddr,
 		addrSource:  addrSource,
 		stateDir:    stateDir,

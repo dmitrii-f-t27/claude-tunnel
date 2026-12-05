@@ -1,8 +1,11 @@
 package main
 
 import (
+	"context"
+	"encoding/base64"
 	"errors"
 	"fmt"
+	"net"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -15,6 +18,7 @@ import (
 	"claude-tunnel/internal/bridge"
 	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/forward"
 	"claude-tunnel/internal/geoip"
 	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
@@ -183,6 +187,35 @@ func TestHostAllowed(t *testing.T) {
 	}
 	if !hostAllowed(res, func() (string, error) { return strings.Repeat("ef", 32), nil }) {
 		t.Fatal("other host refused")
+	}
+
+	// Embedded forbidden-hosts fallback when file on disk is absent, plus fail-closed on bad base64 and disk precedence.
+	origEmb := embeddedForbiddenHosts
+	defer func() { embeddedForbiddenHosts = origEmb }()
+
+	emptyRes := t.TempDir()
+	embeddedForbiddenHosts = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("ab", 32) + "\n"))
+	if hostAllowed(emptyRes, id) {
+		t.Fatal("host in embeddedForbiddenHosts allowed")
+	}
+	if !hostAllowed(emptyRes, func() (string, error) { return strings.Repeat("ef", 32), nil }) {
+		t.Fatal("host not in embeddedForbiddenHosts refused")
+	}
+
+	embeddedForbiddenHosts = "!!!not-base64!!!"
+	if hostAllowed(emptyRes, func() (string, error) { return strings.Repeat("ef", 32), nil }) {
+		t.Fatal("malformed embeddedForbiddenHosts must fail closed")
+	}
+
+	// Disk file takes precedence over embeddedForbiddenHosts.
+	diskRes := t.TempDir()
+	os.WriteFile(filepath.Join(diskRes, "forbidden-hosts"), []byte(strings.Repeat("cd", 32)+"\n"), 0o644)
+	embeddedForbiddenHosts = base64.StdEncoding.EncodeToString([]byte(strings.Repeat("ab", 32) + "\n"))
+	if !hostAllowed(diskRes, id) {
+		t.Fatal("disk forbidden-hosts did not override embeddedForbiddenHosts (ab should be allowed)")
+	}
+	if hostAllowed(diskRes, func() (string, error) { return strings.Repeat("cd", 32), nil }) {
+		t.Fatal("host in disk forbidden-hosts allowed")
 	}
 }
 
@@ -486,7 +519,7 @@ func TestMenuSpecs(t *testing.T) {
 	for _, a := range cs.Actions {
 		titles = append(titles, a.Title)
 	}
-	want := map[int]string{actReconnect: "Переподключить", actCheck: "Проверить", actBridges: "Подключить мосты РФ (из буфера)", actReport: "Скопировать отчёт",
+	want := map[int]string{actReconnect: "Переподключить", actCheck: "Проверить", actBridges: "Обновить мосты РФ", actReport: "Скопировать отчёт",
 		actInstall: "Установить защиту", actUndo: "Выключить", actQuit: "Выход"}
 	if len(titles) != len(want) {
 		t.Errorf("client actions %q", titles)
@@ -1454,7 +1487,7 @@ func TestBridgeViewAndServerCtl(t *testing.T) {
 		t.Fatalf("unmatched public IP submenu = %+v", sv.SubMenus[0])
 	}
 
-	// 3. serverCtl.addBridge reuses secret, saves bridges.json, copies memo & ctbridge link.
+	// 3. serverCtl.addBridge auto-connects from clipboard, auto-discovers via yc, ignores non-bridge URLs, and reuses secrets.
 	dir := t.TempDir()
 	h := newFakeHandle()
 	pool := bridge.NewProviderPool(nil, nil, nil, nil)
@@ -1462,6 +1495,8 @@ func TestBridgeViewAndServerCtl(t *testing.T) {
 
 	var copied string
 	var prompts int
+	var clipVal string
+	var discURL string
 	ctl := &serverCtl{
 		setEnabled:  func(bool) {},
 		bridgePool:  pool,
@@ -1469,19 +1504,27 @@ func TestBridgeViewAndServerCtl(t *testing.T) {
 		headless:    true,
 		mode:        rules.ModeOn,
 		ips:         "100.64.0.1",
-		pasteText:   func() (string, error) { return "https://bba1.containers.yandexcloud.net", nil },
-		copyText:    func(s string) error { copied = s; return nil },
+		pasteText:   func() (string, error) { return clipVal, nil },
+		discoverBridge: func(context.Context) (string, error) {
+			if discURL == "" {
+				return "", errors.New("not found")
+			}
+			return discURL, nil
+		},
+		copyText: func(s string) error { copied = s; return nil },
 		prompt: func(_, _, def string) (string, bool) {
 			prompts++
-			if prompts == 1 {
-				return def, true
-			}
 			return "https://app.containers.vk.ru", true
 		},
 	}
 	ctl.setHandle(h)
-	ctl.addBridge()
 
+	// Step A: Yandex container URL in clipboard auto-connects WITHOUT invoking prompt.
+	clipVal = "https://bba1.containers.yandexcloud.net"
+	ctl.addBridge()
+	if prompts != 0 {
+		t.Fatalf("auto-bridge from clipboard should not prompt, got prompts=%d", prompts)
+	}
 	saved, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
 	if err != nil || len(saved) != 1 || saved[0].Name != "Yandex Cloud" || len(saved[0].Secret) < 16 {
 		t.Fatalf("saved bridges after first add = (%+v, %v)", saved, err)
@@ -1490,17 +1533,116 @@ func TestBridgeViewAndServerCtl(t *testing.T) {
 		t.Fatalf("copied memo missing secret/link: %q", copied)
 	}
 
-	// Second bare HTTPS URL reuses existing BRIDGE_SECRET so one secret serves Yandex + VK.
+	// Step B: Generic non-bridge URL in clipboard (https://github.com/foo) must NOT auto-connect; uses discoverBridge when available without prompt.
+	clipVal = "https://github.com/example/repo"
+	if isAutoBridgeClipboard(clipVal) {
+		t.Fatal("github URL mistakenly accepted by isAutoBridgeClipboard")
+	}
+	discURL = "https://auto123.containers.yandexcloud.net"
 	ctl.addBridge()
-	saved2, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
-	if err != nil || len(saved2) != 2 || saved2[1].Name != "VK Cloud" || saved2[1].Secret != saved[0].Secret {
-		t.Fatalf("saved bridges after second add = (%+v, %v)", saved2, err)
+	if prompts != 0 {
+		t.Fatalf("discoverBridge auto-connect should not prompt, got prompts=%d", prompts)
+	}
+	savedDisc, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
+	if err != nil || len(savedDisc) != 2 || savedDisc[1].URL != discURL || savedDisc[1].Secret != saved[0].Secret {
+		t.Fatalf("saved bridges after discoverBridge = (%+v, %v)", savedDisc, err)
 	}
 
+	// Step C: When neither clipboard nor discoverBridge yields a container, prompt runs and reuses secret.
+	discURL = ""
+	ctl.addBridge()
+	if prompts != 1 {
+		t.Fatalf("expected 1 prompt fallback, got %d", prompts)
+	}
+	saved2, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
+	if err != nil || len(saved2) != 3 || saved2[2].Name != "VK Cloud" || saved2[2].Secret != saved[0].Secret {
+		t.Fatalf("saved bridges after prompt add = (%+v, %v)", saved2, err)
+	}
+
+	// Step D: ctbridge:// share link in clipboard auto-connects too.
 	copied = ""
 	ctl.copyBridges()
 	parsedLink, err := bridge.ParseInput(copied)
-	if err != nil || len(parsedLink) != 2 {
+	if err != nil || len(parsedLink) != 3 {
 		t.Fatalf("copyBridges roundtrip = (%+v, %v) from %q", parsedLink, err, copied)
+	}
+	if !isAutoBridgeClipboard(copied) {
+		t.Fatal("ctbridge:// share link should match isAutoBridgeClipboard")
+	}
+
+	// Also verify pickYandexContainerURL preference order.
+	ycJSON := `[{"name":"other-svc","url":"https://other1.containers.yandexcloud.net"},{"name":"ternara-bridge","url":"https://pref2.containers.yandexcloud.net"}]`
+	if gotURL, err := pickYandexContainerURL([]byte(ycJSON)); err != nil || gotURL != "https://pref2.containers.yandexcloud.net" {
+		t.Fatalf("pickYandexContainerURL = (%q, %v)", gotURL, err)
+	}
+}
+
+func TestSyncBridgesFromServerE2E(t *testing.T) {
+	srvPool := bridge.NewProviderPool(nil, nil, nil, nil)
+	defer srvPool.Close()
+	srvPool.SetBridges([]bridge.Bridge{{
+		Name:    "Yandex Cloud",
+		URL:     "https://sync1.containers.yandexcloud.net",
+		Secret:  "sync-secret-key-2026",
+		Enabled: true,
+	}})
+
+	px := &proxy.Server{
+		BridgeConfig: func() string {
+			link, err := bridge.EncodeShareLink(srvPool.Bridges())
+			if err != nil {
+				return ""
+			}
+			return link
+		},
+	}
+	pxLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer pxLn.Close()
+	go px.Serve(pxLn)
+
+	fwdLn, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer fwdLn.Close()
+	go (&forward.Forwarder{
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			var d net.Dialer
+			return d.DialContext(ctx, "tcp", pxLn.Addr().String())
+		},
+		ShouldTunnel: func(net.Addr, string) bool { return true },
+	}).Serve(fwdLn)
+
+	dialer := bridge.NewClientDialer(nil)
+	bridgesPath := filepath.Join(t.TempDir(), bridge.FileName)
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+
+	// 1. First sync imports server bridge and writes 0600 bridges.json.
+	cnt, upd, ok := syncBridgesFromProxy(ctx, fwdLn.Addr().String(), dialer, bridgesPath, nil)
+	if !ok || !upd || cnt != 1 {
+		t.Fatalf("first sync = (cnt=%d, upd=%v, ok=%v), want (1, true, true)", cnt, upd, ok)
+	}
+	if len(dialer.Bridges()) != 1 || dialer.Bridges()[0].URL != "https://sync1.containers.yandexcloud.net" {
+		t.Fatalf("dialer bridges = %+v", dialer.Bridges())
+	}
+
+	// 2. Identical repeat sync returns updated=false without rewriting.
+	cnt2, upd2, ok2 := syncBridgesFromProxy(ctx, fwdLn.Addr().String(), dialer, bridgesPath, nil)
+	if !ok2 || upd2 || cnt2 != 1 {
+		t.Fatalf("repeat sync = (cnt=%d, upd=%v, ok=%v), want (1, false, true)", cnt2, upd2, ok2)
+	}
+
+	// 3. Server adds VK Cloud bridge -> client picks it up automatically.
+	srvPool.SetBridges([]bridge.Bridge{
+		{Name: "Yandex Cloud", URL: "https://sync1.containers.yandexcloud.net", Secret: "sync-secret-key-2026", Enabled: true},
+		{Name: "VK Cloud", URL: "https://sync2.vkcs.ru", Secret: "sync-secret-key-2026", Enabled: true},
+	})
+	cnt3, upd3, ok3 := syncBridgesFromProxy(ctx, fwdLn.Addr().String(), dialer, bridgesPath, nil)
+	if !ok3 || !upd3 || cnt3 != 2 || len(dialer.Bridges()) != 2 {
+		t.Fatalf("updated sync = (cnt=%d, upd=%v, ok=%v, len=%d), want (2, true, true, 2)", cnt3, upd3, ok3, len(dialer.Bridges()))
 	}
 }

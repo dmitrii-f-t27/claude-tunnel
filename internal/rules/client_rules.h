@@ -105,6 +105,7 @@ uint32_t cl_proc_app_bit(uint32_t proc_kind);
 bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app);
 bool cl_should_probe_tunnel(bool ts_running, bool has_bridges);
 bool cl_try_ts_first(bool ts_running, bool has_bridges);
+bool cl_seed_replace(bool state_exists, bool marker_matches);
 
 /* -------------------------------------------------------
    Function implementations
@@ -323,6 +324,13 @@ bool cl_should_probe_tunnel(bool ts_running, bool has_bridges) {
 
 bool cl_try_ts_first(bool ts_running, bool has_bridges) {
     return (ts_running || (has_bridges == false));
+}
+
+bool cl_seed_replace(bool state_exists, bool marker_matches) {
+    if ((state_exists == false)) {
+        return true;
+    }
+    return (marker_matches == false);
 }
 
 /* -------------------------------------------------------
@@ -599,6 +607,13 @@ void test_cl_bridge_routing(void) {
     assert((cl_try_ts_first(true, true) == true));
 }
 
+void test_cl_seed_rules(void) {
+    assert((cl_seed_replace(false, false) == true));
+    assert((cl_seed_replace(false, true) == true));
+    assert((cl_seed_replace(true, false) == true));
+    assert((cl_seed_replace(true, true) == false));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -617,7 +632,8 @@ int main(void) {
     test_cl_app_routing();
     test_cl_client_icon_table();
     test_cl_bridge_routing();
-    printf("All %d tests passed.\n", 10);
+    test_cl_seed_rules();
+    printf("All %d tests passed.\n", 11);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

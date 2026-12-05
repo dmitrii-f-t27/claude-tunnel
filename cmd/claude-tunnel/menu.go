@@ -126,7 +126,7 @@ const (
 	reportFailed      = "Не удалось скопировать отчёт"
 
 	msgForbiddenHost = "Эта программа для другого ноутбука."
-	msgTranslocated  = "Переместите Claude Tunnel в папку «Программы» и откройте снова."
+	msgTranslocated  = "Переместите TernaraTunnel в папку «Программы» и откройте снова."
 
 	msgServerPlace   = "Скопируйте «Claude Tunnel Server» в папку «Программы» и откройте оттуда."
 	msgServerRunning = "Сервер Claude Tunnel уже работает. Его значок «CTS» — вверху экрана."
@@ -303,7 +303,7 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, bridges,
 		Actions: []ui.Action{
 			{Title: "Переподключить", Fn: reconnect},
 			{Title: "Проверить", Fn: check},
-			{Title: "Подключить мосты РФ (из буфера)", Fn: bridges},
+			{Title: "Обновить мосты РФ", Fn: bridges},
 			{Title: "Скопировать отчёт", Fn: copyReport},
 			{Title: "Установить защиту", Fn: install, Hidden: true},
 			{Title: "Выключить", Fn: undo},

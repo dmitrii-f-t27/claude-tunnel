@@ -478,6 +478,13 @@ func pureClientTryTSFirst(tsRunning, hasBridges bool) bool {
 	return tsRunning || !hasBridges
 }
 
+func pureClientSeedReplace(stateExists, markerMatches bool) bool {
+	if !stateExists {
+		return true
+	}
+	return !markerMatches
+}
+
 // ---------------------------------------------------------------- server
 
 const (

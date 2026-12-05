@@ -336,6 +336,12 @@ func ClientTryTSFirst(tsRunning, hasBridges bool) bool {
 	return bool(C.cl_try_ts_first(C.bool(tsRunning), C.bool(hasBridges)))
 }
 
+// ClientSeedReplace reports whether an embedded seed should overwrite
+// tailscaled.state inside stateDir.
+func ClientSeedReplace(stateExists, markerMatches bool) bool {
+	return bool(C.cl_seed_replace(C.bool(stateExists), C.bool(markerMatches)))
+}
+
 // ---------------------------------------------------------------- server
 
 // Server modes and menu actions.

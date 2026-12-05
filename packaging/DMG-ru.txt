@@ -1,8 +1,8 @@
-Claude Tunnel — как установить
+TernaraTunnel — как установить
 
 1. В образе две программы:
    «Claude Tunnel Server» — для Mac дома (сервер);
-   «Claude Tunnel» — для ноутбука (клиент).
+   «TernaraTunnel» — для ноутбука (клиент).
    Не ставьте обе программы на один Mac.
 
 2. Нужен macOS 13 или новее. Серверу нужен Mac с процессором Apple Silicon.
@@ -11,7 +11,7 @@ Claude Tunnel — как установить
 
 4. Откройте программу из папки «Программы». Если macOS не даёт открыть: «Системные настройки» → «Конфиденциальность и безопасность» → внизу «Всё равно открыть». Или в Терминале, для каждой программы:
    xattr -dr com.apple.quarantine "/Applications/Claude Tunnel Server.app"
-   xattr -dr com.apple.quarantine "/Applications/Claude Tunnel.app"
+   xattr -dr com.apple.quarantine "/Applications/TernaraTunnel.app"
 
 5. Сервер. Вверху экрана появится значок «CTS». В его меню выберите «Открыть ссылку входа» и войдите в Tailscale. После входа значок станет «CTS ✓». Сервер сам ставит себя в автозапуск и запускается снова после сбоя. «Выход» останавливает его до следующего входа в систему или до следующего открытия программы.
 

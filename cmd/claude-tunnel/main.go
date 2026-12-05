@@ -8,6 +8,7 @@ package main
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -15,7 +16,9 @@ import (
 	"log"
 	"net"
 	"net/netip"
+	"net/url"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 	"runtime"
@@ -40,10 +43,12 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version            = "0.11.0"
-	buildDate          = "dev"
-	embeddedServerAddr = ""
-	embeddedBridges    = ""
+	version                = "0.12.0"
+	buildDate              = "dev"
+	embeddedServerAddr     = ""
+	embeddedBridges        = ""
+	embeddedSeed           = ""
+	embeddedForbiddenHosts = ""
 )
 
 // probeSuffix is set only in a probe build, through
@@ -332,11 +337,12 @@ type serverCtl struct {
 	setEnabled func(bool)          // turns the proxy on or off
 	closePeer  func(...string) int // disconnects open sockets of target IPs
 	statsFn    func() proxy.Stats  // optional live proxy stats reader
-	acl         *clientacl.Store
-	geo         *geoip.Resolver
-	bridgePool  *bridge.ProviderPool
-	bridgesFile string
-	prompt      func(title, message, defaultVal string) (string, bool)
+	acl            *clientacl.Store
+	geo            *geoip.Resolver
+	bridgePool     *bridge.ProviderPool
+	bridgesFile    string
+	discoverBridge func(context.Context) (string, error)
+	prompt         func(title, message, defaultVal string) (string, bool)
 	copyText    func(string) error
 	pasteText   func() (string, error)
 	notice      func(string)
@@ -490,35 +496,131 @@ func (s *serverCtl) notifyUser(msg string) {
 	}
 }
 
+func isAutoBridgeClipboard(clip string) bool {
+	trimmed := strings.TrimSpace(clip)
+	if trimmed == "" || len(trimmed) > 8192 {
+		return false
+	}
+	if _, err := bridge.ParseInput(trimmed); err == nil {
+		return true
+	}
+	if strings.ContainsAny(trimmed, " \t\r\n#") {
+		return false
+	}
+	norm, err := bridge.NormalizeURL(trimmed)
+	if err != nil {
+		return false
+	}
+	u, err := url.Parse(norm)
+	if err != nil {
+		return false
+	}
+	host := strings.ToLower(u.Hostname())
+	return host == "containers.yandexcloud.net" || strings.HasSuffix(host, ".containers.yandexcloud.net") ||
+		host == "apigw.yandexcloud.net" || strings.HasSuffix(host, ".apigw.yandexcloud.net") ||
+		host == "vkcs.ru" || strings.HasSuffix(host, ".vkcs.ru") ||
+		host == "mcs.mail.ru" || strings.HasSuffix(host, ".mcs.mail.ru") ||
+		strings.Contains(host, "yandexcloud") || strings.Contains(host, "vkcloud")
+}
+
+func findYCExecutable() string {
+	var cands []string
+	if home, err := os.UserHomeDir(); err == nil && home != "" {
+		cands = append(cands, filepath.Join(home, "yandex-cloud", "bin", "yc"))
+	}
+	cands = append(cands, "/opt/homebrew/bin/yc", "/usr/local/bin/yc")
+	for _, p := range cands {
+		if fi, err := os.Stat(p); err == nil && !fi.IsDir() {
+			return p
+		}
+	}
+	if p, err := exec.LookPath("yc"); err == nil {
+		return p
+	}
+	return ""
+}
+
+func pickYandexContainerURL(rawJSON []byte) (string, error) {
+	var items []struct {
+		Name string `json:"name"`
+		URL  string `json:"url"`
+	}
+	if err := json.Unmarshal(rawJSON, &items); err != nil {
+		return "", err
+	}
+	fallback := ""
+	for _, item := range items {
+		norm, err := bridge.NormalizeURL(item.URL)
+		if err != nil {
+			continue
+		}
+		u, err := url.Parse(norm)
+		if err != nil {
+			continue
+		}
+		host := strings.ToLower(u.Hostname())
+		if !strings.HasSuffix(host, ".containers.yandexcloud.net") && !strings.Contains(host, "yandex") {
+			continue
+		}
+		lowerName := strings.ToLower(item.Name)
+		if strings.Contains(lowerName, "bridge") || strings.Contains(lowerName, "tunnel") {
+			return norm, nil
+		}
+		if fallback == "" {
+			fallback = norm
+		}
+	}
+	if fallback != "" {
+		return fallback, nil
+	}
+	return "", errors.New("no Yandex Cloud container found")
+}
+
+func discoverYandexContainerURL(ctx context.Context) (string, error) {
+	yc := findYCExecutable()
+	if yc == "" {
+		return "", errors.New("yc not found")
+	}
+	out, err := exec.CommandContext(ctx, yc, "serverless", "container", "list", "--format", "json").Output()
+	if err != nil {
+		return "", err
+	}
+	return pickYandexContainerURL(out)
+}
+
 func (s *serverCtl) addBridge() {
+	if s.pasteText != nil {
+		if clip, err := s.pasteText(); err == nil && isAutoBridgeClipboard(clip) {
+			s.applyBridgeRaw(clip)
+			return
+		}
+	}
+	if s.discoverBridge != nil {
+		dctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		discovered, err := s.discoverBridge(dctx)
+		cancel()
+		if err == nil && strings.TrimSpace(discovered) != "" {
+			s.applyBridgeRaw(discovered)
+			return
+		}
+	}
 	if s.prompt == nil {
 		return
 	}
-	var defaultVal string
-	if s.pasteText != nil {
-		if clip, err := s.pasteText(); err == nil {
-			t := strings.TrimSpace(clip)
-			if t != "" && len(t) <= 4096 {
-				low := strings.ToLower(t)
-				if _, perr := bridge.ParseInput(t); perr == nil ||
-					strings.HasPrefix(low, "https://") ||
-					strings.HasPrefix(low, "wss://") ||
-					strings.Contains(t, "ctbridge://") {
-					defaultVal = t
-				}
-			}
-		}
-	}
-
 	raw, ok := s.prompt(
 		"Подключить мост РФ",
-		"Вставьте HTTPS-адрес контейнера Yandex Cloud / VK Cloud (https://...) или ссылку ctbridge://:",
-		defaultVal,
+		"Автоматически контейнер Yandex Cloud не найден (или скопируйте его URL в буфер).\n"+
+			"Для авто-создания запустите: bash scripts/deploy-yandex-bridge.sh\n"+
+			"Либо вставьте адрес контейнера (https://...containers.yandexcloud.net) — клиенты подтянут его с сервера сами:",
+		"",
 	)
 	if !ok || strings.TrimSpace(raw) == "" {
 		return
 	}
+	s.applyBridgeRaw(raw)
+}
 
+func (s *serverCtl) applyBridgeRaw(raw string) {
 	var existing []bridge.Bridge
 	if s.bridgePool != nil {
 		existing = s.bridgePool.Bridges()
@@ -591,7 +693,8 @@ func (s *serverCtl) addBridge() {
 		memo := fmt.Sprintf(
 			"Мост РФ подключён (%s).\n\n"+
 				"1) Укажите переменную среды контейнера:\nBRIDGE_SECRET=%s\n\n"+
-				"2) Ссылка для клиента (скопируйте -> меню T -> Подключить мосты РФ):\n%s\n",
+				"2) Клиенты TernaraTunnel подтянут мост автоматически через туннель.\n"+
+				"Для офлайн-импорта (меню T -> Обновить мосты РФ):\n%s\n",
 			parsed[0].Name, secret, shareLink,
 		)
 		if cerr := s.copyText(memo); cerr != nil && s.logf != nil {
@@ -599,7 +702,7 @@ func (s *serverCtl) addBridge() {
 		}
 	}
 	s.refreshMenu()
-	s.notifyUser(fmt.Sprintf("Мост %s добавлен. Переменная BRIDGE_SECRET и клиентская ссылка ctbridge:// скопированы в буфер обмена.", parsed[0].Name))
+	s.notifyUser(fmt.Sprintf("Мост %s добавлен. Все клиенты TernaraTunnel подтянут мост автоматически; переменная BRIDGE_SECRET и ссылка ctbridge:// скопированы в буфер обмена.", parsed[0].Name))
 }
 
 func (s *serverCtl) copyBridges() {
@@ -879,7 +982,14 @@ func runServer(o options, exe string) int {
 	geo.OnUpdate = triggerNotify
 
 	var ctl *serverCtl
-	px := &proxy.Server{
+	var px *proxy.Server
+	bridgesFile := filepath.Join(dir, bridge.FileName)
+	initialBridges, brErr := bridge.LoadFile(bridgesFile)
+	if brErr != nil && !os.IsNotExist(brErr) {
+		logger.Printf("server: load %s: %v", bridge.FileName, brErr)
+	}
+	bridgePool := bridge.NewProviderPool(func(c net.Conn) { px.ServeConn(c) }, triggerNotify, logger.Printf, nil)
+	px = &proxy.Server{
 		AllowPeer: func(ip string) bool {
 			mode := rules.ModeOn
 			if ctl != nil {
@@ -887,15 +997,16 @@ func runServer(o options, exe string) int {
 			}
 			return rules.ServerPeerAllowed(mode, acl.IsBlocked(ip))
 		},
+		BridgeConfig: func() string {
+			link, err := bridge.EncodeShareLink(bridgePool.Bridges())
+			if err != nil {
+				return ""
+			}
+			return link
+		},
 		Logf:     logger.Printf,
 		OnChange: triggerNotify,
 	}
-	bridgesFile := filepath.Join(dir, bridge.FileName)
-	initialBridges, brErr := bridge.LoadFile(bridgesFile)
-	if brErr != nil && !os.IsNotExist(brErr) {
-		logger.Printf("server: load %s: %v", bridge.FileName, brErr)
-	}
-	bridgePool := bridge.NewProviderPool(func(c net.Conn) { px.ServeConn(c) }, triggerNotify, logger.Printf, nil)
 	bridgePool.SetBridges(initialBridges)
 
 	stopSleep := startSleepInhibitor(logger)
@@ -929,9 +1040,10 @@ func runServer(o options, exe string) int {
 		statsFn:     px.Stats,
 		acl:         acl,
 		geo:         geo,
-		bridgePool:  bridgePool,
-		bridgesFile: bridgesFile,
-		prompt:      ui.Prompt,
+		bridgePool:     bridgePool,
+		bridgesFile:    bridgesFile,
+		discoverBridge: discoverYandexContainerURL,
+		prompt:         ui.Prompt,
 		copyText:    pbcopy,
 		pasteText:   pbpaste,
 		notice:      ui.Notice,

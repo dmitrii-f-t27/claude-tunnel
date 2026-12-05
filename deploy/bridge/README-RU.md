@@ -17,17 +17,22 @@
 
 ## Вариант 1 — Yandex Cloud Serverless Containers
 
-1. Создайте реестр и соберите образ из корня репозитория:
+1. Автоматический способ (из корня репозитория при настроенном `yc` CLI и Docker):
    ```sh
-   docker build --platform linux/amd64 -f deploy/bridge/Dockerfile -t cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.11.0 .
-   docker push cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.11.0
+   bash scripts/deploy-yandex-bridge.sh
    ```
-2. Разверните ревизию в **Yandex Cloud Serverless Containers** (порт `8080`, память `128 MB`, минимум экземпляров `1` или `0` по желанию, переменная среды `BRIDGE_SECRET=<ВАШ_СЕКРЕТ>`):
+   Скрипт создаст реестр и контейнер `ternara-bridge`, соберёт образ `deploy/bridge/Dockerfile`, выставит `BRIDGE_SECRET` и сохранит URL в настройки `CTS`.
+2. Или вручную: создайте реестр и соберите образ из корня репозитория:
+   ```sh
+   docker build --platform linux/amd64 -f deploy/bridge/Dockerfile -t cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.12.0 .
+   docker push cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.12.0
+   ```
+3. Разверните ревизию в **Yandex Cloud Serverless Containers** (порт `8080`, память `128 MB`, минимум экземпляров `1` или `0` по желанию, переменная среды `BRIDGE_SECRET=<ВАШ_СЕКРЕТ>`):
    ```sh
    yc serverless container create --name claude-tunnel-bridge
    yc serverless container revision deploy \
      --container-name claude-tunnel-bridge \
-     --image cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.11.0 \
+     --image cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.12.0 \
      --cores 1 --memory 128MB --concurrency 16 --execution-timeout 60s \
      --service-account-id <SA_ID> \
      --environment BRIDGE_SECRET=<ВАШ_СЕКРЕТ>
@@ -69,8 +74,9 @@
 
 ## Подключение в 1 клик (CTS -> Клиент)
 
-1. Откройте меню **`CTS`** (сервер дома) и нажмите **«Подключить мост РФ (Yandex / VK)…»**.
-2. Вставьте адрес вида `https://<CONTAINER_ID>.containers.yandexcloud.net` (или готовую строку `https://host#secret` / `ctbridge://...`).
-3. `CTS` сгенерирует (или переиспользует) `BRIDGE_SECRET`, сохранит конфигурацию и **скопирует в буфер обмена** готовую памятку с `BRIDGE_SECRET=...` для облака и клиентской ссылкой `ctbridge://...`.
-4. На стороне клиента в меню **`Claude Tunnel`** / **`T.exe`** выберите **«Подключить мосты РФ (из буфера)»** (или передайте `BRIDGES_FILE=...` при сборке).
-5. Чтобы снова скопировать клиентскую ссылку, используйте пункт **`CTS`** → **«Скопировать ключ мостов для клиента»**.
+1. Откройте меню **`CTS`** (сервер дома) и нажмите **«Подключить мост РФ (Yandex / VK)…»**:
+   - если в буфере обмена уже есть `ctbridge://...` или адрес облачного контейнера, либо `yc` CLI настроен локально, `CTS` подключит мост автоматически без диалога;
+   - иначе вставьте адрес вида `https://<CONTAINER_ID>.containers.yandexcloud.net`.
+2. `CTS` сгенерирует (или переиспользует) `BRIDGE_SECRET`, сохранит конфигурацию, раздаст её подключённым клиентам **автоматически через туннель** и скопирует в буфер обмена памятку для офлайн-импорта (`ctbridge://...`).
+3. Подключённый клиент **`TernaraTunnel`** подтянет мосты с `CTS` сам при следующей проверке (или сразу по кнопке **«Обновить мосты РФ»**; в офлайн-режиме тот же пункт импортирует `ctbridge://...` из буфера обмена).
+4. Чтобы снова скопировать клиентскую ссылку, используйте пункт **`CTS`** → **«Скопировать ключ мостов для клиента»**.

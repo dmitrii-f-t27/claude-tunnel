@@ -1,13 +1,14 @@
 #!/bin/bash
-# Make the Claude Tunnel disk image from an unseeded build, and check it.
-#   make-dmg.sh                  make build/Claude-Tunnel-<version>.dmg from build/Claude Tunnel.app,
+# Make the TernaraTunnel disk image from an unseeded build, and check it.
+#   make-dmg.sh                  make build/TernaraTunnel-<version>.dmg from build/TernaraTunnel.app,
 #                                build/Claude Tunnel Server.app, packaging/DMG-ru.txt and
-#                                build/dist/Claude Tunnel/Лицензии, then check the image
+#                                build/dist/TernaraTunnel/Лицензии, then check the image
 #                                (run after NO_SEED=1 bash scripts/build.sh)
 #   make-dmg.sh --verify <dmg>   check an existing image only
 # The image holds both apps, a link Applications -> /Applications, КАК УСТАНОВИТЬ.txt and Лицензии/. It never
-# holds a node key or a host list: a file or directory named tailscaled.state, server-addr, forbidden-hosts,
-# seed, bridges.json or *.state in a bundle stops the script before the image is made, and fails the check of the image.
+# holds a node key or a host list: a file or directory named tailscaled.state, seed.sha256, server-addr,
+# forbidden-hosts, seed, bridges.json or *.state in a bundle stops the script before the image is made,
+# and fails the check of the image.
 # The version is the server bundle's CFBundleShortVersionString; the client must report the same.
 # On recent macOS hdiutil prints a deprecation warning on stderr and still works: only exit codes count.
 # The staging folder is a temp dir in build/, the mount point a temp dir in $TMPDIR; both are removed on exit.
@@ -17,11 +18,11 @@ export LC_ALL=C
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
-CLIENT="$BUILD/Claude Tunnel.app"
+CLIENT="$BUILD/TernaraTunnel.app"
 SERVER="$BUILD/Claude Tunnel Server.app"
 NOTE="$ROOT/packaging/DMG-ru.txt"
-LICENSES="$BUILD/dist/Claude Tunnel/Лицензии"
-VOLNAME="Claude Tunnel"
+LICENSES="$BUILD/dist/TernaraTunnel/Лицензии"
+VOLNAME="TernaraTunnel"
 PHRASE="Не запускайте программы прямо с образа"
 
 usage() {
@@ -63,13 +64,13 @@ bundle_version() {
 # that cannot read everything fails too.
 check_forbidden() {
 	local hits
-	if ! hits="$(find "$1" \( -name tailscaled.state -o -name server-addr -o -name forbidden-hosts -o -name seed \
+	if ! hits="$(find "$1" \( -name tailscaled.state -o -name seed.sha256 -o -name server-addr -o -name forbidden-hosts -o -name seed \
 		-o -name bridges.json -o -name '*.state' \) -print 2>&1)"; then
 		bad "$2: the search for node keys and host lists failed"
 		return
 	fi
 	if [ -z "$hits" ]; then
-		ok "$2: no tailscaled.state, server-addr, forbidden-hosts, seed, bridges.json or *.state"
+		ok "$2: no tailscaled.state, seed.sha256, server-addr, forbidden-hosts, seed, bridges.json or *.state"
 	else
 		bad "$2: forbidden names: $(printf '%s' "$hits" | tr '\n' ' ')"
 	fi
@@ -120,10 +121,10 @@ verify() {
 		return
 	fi
 	base="$(basename "$dmg")"
-	want="${base#Claude-Tunnel-}"
+	want="${base#TernaraTunnel-}"
 	want="${want%.dmg}"
-	if [ -z "$want" ] || [ "Claude-Tunnel-$want.dmg" != "$base" ]; then
-		bad "image: the file name $base is not Claude-Tunnel-<version>.dmg"
+	if [ -z "$want" ] || [ "TernaraTunnel-$want.dmg" != "$base" ]; then
+		bad "image: the file name $base is not TernaraTunnel-<version>.dmg"
 		want=""
 	fi
 	MNT="$(mktemp -d -t claude-tunnel-dmg)"
@@ -138,7 +139,7 @@ verify() {
 	*read-only*) ok "image: attached read-only" ;;
 	*) bad "image: not mounted read-only" ;;
 	esac
-	check_app "$MNT/Claude Tunnel.app" "image client" "$want"
+	check_app "$MNT/TernaraTunnel.app" "image client" "$want"
 	check_app "$MNT/Claude Tunnel Server.app" "image server" "$want"
 	check_forbidden "$MNT" "image"
 	if [ -L "$MNT/Applications" ] && [ "$(readlink "$MNT/Applications")" = /Applications ]; then
@@ -176,7 +177,7 @@ make_image() {
 	else
 		bad "bundles: server version '$sv', client version '$cv'"
 	fi
-	if [ -d "$LICENSES" ]; then ok "licenses: build/dist/Claude Tunnel/Лицензии"; else bad "licenses: build/dist/Claude Tunnel/Лицензии missing"; fi
+	if [ -d "$LICENSES" ]; then ok "licenses: build/dist/TernaraTunnel/Лицензии"; else bad "licenses: build/dist/TernaraTunnel/Лицензии missing"; fi
 	if [ -f "$NOTE" ]; then ok "note: packaging/DMG-ru.txt"; else bad "note: packaging/DMG-ru.txt missing"; fi
 	if [ "$failed" != 0 ]; then
 		echo
@@ -184,9 +185,9 @@ make_image() {
 		exit 1
 	fi
 
-	DMG="$BUILD/Claude-Tunnel-$sv.dmg"
+	DMG="$BUILD/TernaraTunnel-$sv.dmg"
 	STAGE="$(mktemp -d "$BUILD/dmg-stage.XXXXXX")"
-	ditto "$CLIENT" "$STAGE/Claude Tunnel.app"
+	ditto "$CLIENT" "$STAGE/TernaraTunnel.app"
 	ditto "$SERVER" "$STAGE/Claude Tunnel Server.app"
 	ln -s /Applications "$STAGE/Applications"
 	cp "$NOTE" "$STAGE/КАК УСТАНОВИТЬ.txt"

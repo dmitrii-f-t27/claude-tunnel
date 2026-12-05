@@ -267,6 +267,12 @@ pub fn cl_try_ts_first(ts_running: bool, has_bridges: bool) -> bool {
     return ts_running or has_bridges == false;
 }
 
+; Whether an embedded seed should replace tailscaled.state in state_dir.
+pub fn cl_seed_replace(state_exists: bool, marker_matches: bool) -> bool {
+    if (state_exists == false) { return true; }
+    return marker_matches == false;
+}
+
 test cl_start_rules {
     // cl_may_start
     assert cl_may_start(false, false, false) == true;
@@ -563,4 +569,11 @@ test cl_bridge_routing {
     assert cl_try_ts_first(false, true) == false;
     assert cl_try_ts_first(true, false) == true;
     assert cl_try_ts_first(true, true) == true;
+}
+
+test cl_seed_rules {
+    assert cl_seed_replace(false, false) == true;
+    assert cl_seed_replace(false, true) == true;
+    assert cl_seed_replace(true, false) == true;
+    assert cl_seed_replace(true, true) == false;
 }

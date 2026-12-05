@@ -1130,3 +1130,41 @@ func TestServeConn(t *testing.T) {
 	}
 	_ = b2.Close()
 }
+
+func TestBridgeConfigEndpoint(t *testing.T) {
+	var blockPeer atomic.Bool
+	s := &Server{
+		AllowPeer: func(string) bool {
+			return !blockPeer.Load()
+		},
+		BridgeConfig: func() string {
+			return "ctbridge://demo-payload"
+		},
+	}
+	addr := startProxy(t, s)
+
+	// Allowed peer gets 200 Connection Established followed by share link line, without touching Stats.Hosts.
+	c, br, resp := connect(t, addr, "CONNECT "+BridgeConfigHost+":443 HTTP/1.1\r\nHost: "+BridgeConfigHost+":443\r\n\r\n")
+	if resp.StatusCode != 200 {
+		t.Fatalf("allowed peer BridgeConfig status = %d, want 200", resp.StatusCode)
+	}
+	body, err := io.ReadAll(br)
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.TrimSpace(string(body)) != "ctbridge://demo-payload" {
+		t.Fatalf("BridgeConfig body = %q, want ctbridge://demo-payload", string(body))
+	}
+	if hosts := s.Stats().Hosts; len(hosts) != 0 {
+		t.Fatalf("Stats().Hosts = %+v, want empty", hosts)
+	}
+
+	// Blocked peer gets 403 and no bridge config.
+	blockPeer.Store(true)
+	c2, _, resp2 := connect(t, addr, "CONNECT "+BridgeConfigHost+":443 HTTP/1.1\r\nHost: "+BridgeConfigHost+":443\r\n\r\n")
+	c2.Close()
+	if resp2.StatusCode != http.StatusForbidden {
+		t.Fatalf("blocked peer BridgeConfig status = %d, want 403", resp2.StatusCode)
+	}
+}

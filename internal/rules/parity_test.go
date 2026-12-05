@@ -302,6 +302,9 @@ func TestPureParityClient(t *testing.T) {
 			if ClientTryTSFirst(a, b) != pureClientTryTSFirst(a, b) {
 				t.Fatalf("ClientTryTSFirst(%v,%v)", a, b)
 			}
+			if ClientSeedReplace(a, b) != pureClientSeedReplace(a, b) {
+				t.Fatalf("ClientSeedReplace(%v,%v)", a, b)
+			}
 			for _, c := range bools {
 				if ClientMayStart(a, b, c) != pureClientMayStart(a, b, c) {
 					t.Fatalf("ClientMayStart(%v,%v,%v)", a, b, c)

@@ -110,6 +110,9 @@ type Server struct {
 	// AllowPeer filters normalized client tailnet IPs before resolution/dial.
 	// Nil allows every peer.
 	AllowPeer func(peerIP string) bool
+	// BridgeConfig, if set, returns the ctbridge:// share link served to
+	// authenticated peers requesting CONNECT BridgeConfigHost:443.
+	BridgeConfig func() string
 	// Logf, if set, receives one line per request: peer address, target
 	// and result. Payload is never logged.
 	Logf func(format string, args ...any)
@@ -503,6 +506,9 @@ func (cr *countingReader) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// BridgeConfigHost is the internal CONNECT target used by TernaraTunnel
+// clients inside the encrypted tunnel to pull active bridge links from CTS.
+const BridgeConfigHost = "bridges.ternara.internal"
 // maxAcceptDelay caps the wait between retries after an Accept error.
 const maxAcceptDelay = time.Second
 
@@ -635,6 +641,15 @@ func (s *Server) handle(c net.Conn) {
 		s.recordBlocked(normPeer, host)
 		s.logf("proxy: %s CONNECT %s -> 403 peer blocked", peer, req.Host)
 		reply(c, http.StatusForbidden)
+		c.Close()
+		return
+	}
+
+	if s.BridgeConfig != nil && normalizeHost(host) == BridgeConfigHost {
+		s.logf("proxy: %s CONNECT %s -> 200 bridge-config", peer, req.Host)
+		_ = c.SetWriteDeadline(time.Now().Add(DialTimeout))
+		cfg := strings.TrimSpace(s.BridgeConfig())
+		_, _ = io.WriteString(c, "HTTP/1.1 200 Connection Established\r\n\r\n"+cfg+"\n")
 		c.Close()
 		return
 	}

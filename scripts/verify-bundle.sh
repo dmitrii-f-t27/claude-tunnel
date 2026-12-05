@@ -2,7 +2,7 @@
 # Check the built bundles without changing them.
 #   verify-bundle.sh              seeded client and server bundles in build/
 #   verify-bundle.sh --unseeded   skip the seed, server-addr and forbidden-hosts checks
-#   verify-bundle.sh --zip        also unpack build/Claude-Tunnel.zip into a temp
+#   verify-bundle.sh --zip        also unpack build/TernaraTunnel-<version>-macOS.zip into a temp
 #                                 dir in build/ (removed on exit) and check it too
 # Exit status 0 only when every check passes.
 set -uo pipefail
@@ -107,18 +107,20 @@ check_server() { # <app> <name>
 	check_plist "$app" "$name"
 }
 
-check_client "$BUILD/Claude Tunnel.app" "client"
+check_client "$BUILD/TernaraTunnel.app" "client"
 check_server "$BUILD/Claude Tunnel Server.app" "server"
 
 if [ "$zip" = yes ]; then
-	if [ ! -f "$BUILD/Claude-Tunnel.zip" ]; then
-		bad "zip: build/Claude-Tunnel.zip missing"
+	ver="$(plutil -extract CFBundleShortVersionString raw -o - "$BUILD/TernaraTunnel.app/Contents/Info.plist" 2>/dev/null || true)"
+	zip_path="$BUILD/TernaraTunnel-$ver-macOS.zip"
+	if [ -z "$ver" ] || [ ! -f "$zip_path" ]; then
+		bad "zip: $zip_path missing"
 	else
 		tmp="$(mktemp -d "$BUILD/verify-zip.XXXXXX")"
 		trap 'rm -rf "$tmp"' EXIT
-		if ditto -x -k "$BUILD/Claude-Tunnel.zip" "$tmp"; then
-			d="$tmp/Claude Tunnel"
-			check_client "$d/Claude Tunnel.app" "zip client"
+		if ditto -x -k "$zip_path" "$tmp"; then
+			d="$tmp/TernaraTunnel"
+			check_client "$d/TernaraTunnel.app" "zip client"
 			note="$d/КАК УСТАНОВИТЬ.txt"
 			if [ -f "$note" ] && grep -q "Запускайте только на одном ноутбуке" "$note"; then
 				ok "zip: КАК УСТАНОВИТЬ.txt with the one-laptop rule"
@@ -131,7 +133,7 @@ if [ "$zip" = yes ]; then
 				bad "zip: Лицензии/THIRD-PARTY.md or Go LICENSE missing"
 			fi
 			# Every module linked into the shipped binary has a license file.
-			exe="$d/Claude Tunnel.app/Contents/MacOS/claude-tunnel"
+			exe="$d/TernaraTunnel.app/Contents/MacOS/claude-tunnel"
 			nlic=0
 			for a in arm64 x86_64; do
 				lipo -thin "$a" "$exe" -output "$tmp/slice-$a" 2>/dev/null || bad "zip: cannot read the $a slice"
@@ -144,7 +146,7 @@ if [ "$zip" = yes ]; then
 				fi
 			done
 			if [ "$nlic" -gt 0 ]; then ok "zip: license files for $nlic modules"; else bad "zip: no module licenses checked"; fi
-			extra="$(find "$d/Claude Tunnel.app" -name '*.txt' -o -name 'Лицензии' | head -1)"
+			extra="$(find "$d/TernaraTunnel.app" -name '*.txt' -o -name 'Лицензии' | head -1)"
 			if [ -z "$extra" ]; then ok "zip: notes and licenses are outside the signed bundle"; else bad "zip: unexpected file inside the bundle: $extra"; fi
 		else
 			bad "zip: ditto -x -k failed"
