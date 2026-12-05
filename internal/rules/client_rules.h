@@ -71,6 +71,9 @@
 #define CL_SITES_UNCHECKED 2
 #define CL_ALERT_REBUILD 1
 #define CL_ALERT_NO_PROTECTION 2
+#define CL_ICON_GRAY 0
+#define CL_ICON_YELLOW 1
+#define CL_ICON_GREEN 2
 
 /* -------------------------------------------------------
    Function prototypes
@@ -85,6 +88,7 @@ uint32_t cl_addr_source(bool flag_set, bool file_has_text);
 uint32_t cl_pac_state(bool enabled, bool url_is_ours, bool url_empty);
 bool cl_all_ours(uint32_t total, uint32_t ours);
 bool cl_title_ok(bool tunnel_ok, bool v4_blocked, bool v6_blocked);
+uint32_t cl_client_icon(bool tunnel_ok, bool v4_blocked, bool v6_blocked, bool internet_ok);
 uint32_t cl_direct(bool tunnel_ok, bool v4_blocked, bool v6_blocked);
 uint32_t cl_sites(bool checked, bool all_ours);
 bool cl_server_online(bool found, bool online);
@@ -168,6 +172,16 @@ bool cl_all_ours(uint32_t total, uint32_t ours) {
 
 bool cl_title_ok(bool tunnel_ok, bool v4_blocked, bool v6_blocked) {
     return ((tunnel_ok && v4_blocked) && v6_blocked);
+}
+
+uint32_t cl_client_icon(bool tunnel_ok, bool v4_blocked, bool v6_blocked, bool internet_ok) {
+    if (cl_title_ok(tunnel_ok, v4_blocked, v6_blocked)) {
+        return CL_ICON_GREEN;
+    }
+    if ((tunnel_ok || internet_ok)) {
+        return CL_ICON_YELLOW;
+    }
+    return CL_ICON_GRAY;
 }
 
 uint32_t cl_direct(bool tunnel_ok, bool v4_blocked, bool v6_blocked) {
@@ -542,6 +556,28 @@ void test_cl_app_routing(void) {
     assert((cl_should_tunnel((CL_APP_DEFAULT & (CL_APP_ALL ^ CL_APP_ORCA)), CL_PROC_CHROME, CL_APP_ORCA) == false));
 }
 
+void test_cl_client_icon_table(void) {
+    assert((CL_ICON_GRAY == 0));
+    assert((CL_ICON_YELLOW == 1));
+    assert((CL_ICON_GREEN == 2));
+    assert((cl_client_icon(false, false, false, false) == CL_ICON_GRAY));
+    assert((cl_client_icon(false, false, false, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(false, false, true, false) == CL_ICON_GRAY));
+    assert((cl_client_icon(false, false, true, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(false, true, false, false) == CL_ICON_GRAY));
+    assert((cl_client_icon(false, true, false, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(false, true, true, false) == CL_ICON_GRAY));
+    assert((cl_client_icon(false, true, true, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, false, false, false) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, false, false, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, false, true, false) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, false, true, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, true, false, false) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, true, false, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, true, true, false) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, true, true, true) == CL_ICON_GREEN));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -558,7 +594,8 @@ int main(void) {
     test_cl_watch_rules();
     test_cl_place_and_dial_rules();
     test_cl_app_routing();
-    printf("All %d tests passed.\n", 8);
+    test_cl_client_icon_table();
+    printf("All %d tests passed.\n", 9);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

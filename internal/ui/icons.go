@@ -31,6 +31,24 @@ var (
 
 	grayICOOnce sync.Once
 	grayICOData []byte
+
+	tGreenPNGOnce sync.Once
+	tGreenPNGData []byte
+
+	tYellowPNGOnce sync.Once
+	tYellowPNGData []byte
+
+	tGrayPNGOnce sync.Once
+	tGrayPNGData []byte
+
+	tGreenICOOnce sync.Once
+	tGreenICOData []byte
+
+	tYellowICOOnce sync.Once
+	tYellowICOData []byte
+
+	tGrayICOOnce sync.Once
+	tGrayICOData []byte
 )
 
 func checkTemplateIconPNG() []byte {
@@ -68,13 +86,127 @@ func checkGrayIconICO() []byte {
 	return grayICOData
 }
 
-func renderCheckPNG(fg color.NRGBA) []byte {
-	img := renderCheckImage(fg)
+var (
+	tGreenColor  = color.NRGBA{R: 40, G: 205, B: 65, A: 255}
+	tYellowColor = color.NRGBA{R: 255, G: 196, B: 0, A: 255}
+	tYellowHalo  = color.NRGBA{R: 20, G: 20, B: 25, A: 85}
+	tGrayColor   = color.NRGBA{R: 142, G: 142, B: 147, A: 255}
+)
+
+func tGreenIconPNG() []byte {
+	tGreenPNGOnce.Do(func() {
+		tGreenPNGData = encodePNG(renderTImage(tGreenColor, color.NRGBA{}))
+	})
+	return tGreenPNGData
+}
+
+func tYellowIconPNG() []byte {
+	tYellowPNGOnce.Do(func() {
+		tYellowPNGData = encodePNG(renderTImage(tYellowColor, tYellowHalo))
+	})
+	return tYellowPNGData
+}
+
+func tGrayIconPNG() []byte {
+	tGrayPNGOnce.Do(func() {
+		tGrayPNGData = encodePNG(renderTImage(tGrayColor, color.NRGBA{}))
+	})
+	return tGrayPNGData
+}
+
+func tGreenIconICO() []byte {
+	tGreenICOOnce.Do(func() {
+		tGreenICOData = encodeICO(renderTImage(tGreenColor, color.NRGBA{}))
+	})
+	return tGreenICOData
+}
+
+func tYellowIconICO() []byte {
+	tYellowICOOnce.Do(func() {
+		tYellowICOData = encodeICO(renderTImage(tYellowColor, tYellowHalo))
+	})
+	return tYellowICOData
+}
+
+func tGrayIconICO() []byte {
+	tGrayICOOnce.Do(func() {
+		tGrayICOData = encodeICO(renderTImage(tGrayColor, color.NRGBA{}))
+	})
+	return tGrayICOData
+}
+
+func encodePNG(img *image.NRGBA) []byte {
 	var buf bytes.Buffer
 	if err := png.Encode(&buf, img); err != nil {
 		return []byte{0}
 	}
 	return buf.Bytes()
+}
+
+func renderCheckPNG(fg color.NRGBA) []byte {
+	return encodePNG(renderCheckImage(fg))
+}
+
+func smoothCoverage(sd, aaWidth float64) float64 {
+	cov := 0.5 - sd/aaWidth
+	if cov <= 0 {
+		return 0
+	}
+	if cov >= 1 {
+		return 1
+	}
+	return cov * cov * (3 - 2*cov)
+}
+
+func sdRoundRect(px, py, x0, y0, x1, y1, r float64) float64 {
+	cx := (x0 + x1) * 0.5
+	cy := (y0 + y1) * 0.5
+	hx := (x1-x0)*0.5 - r
+	hy := (y1-y0)*0.5 - r
+	dx := math.Abs(px-cx) - hx
+	dy := math.Abs(py-cy) - hy
+	return math.Hypot(math.Max(dx, 0), math.Max(dy, 0)) + math.Min(math.Max(dx, dy), 0) - r
+}
+
+func renderTImage(fg, halo color.NRGBA) *image.NRGBA {
+	const aaWidth = 1.1
+	img := image.NewNRGBA(image.Rect(0, 0, checkIconSize, checkIconSize))
+	fgMaxA := float64(fg.A) / 255.0
+	haloMaxA := float64(halo.A) / 255.0
+
+	for y := 0; y < checkIconSize; y++ {
+		py := float64(y) + 0.5
+		for x := 0; x < checkIconSize; x++ {
+			px := float64(x) + 0.5
+			sdBar := sdRoundRect(px, py, 5.5, 5.0, 26.5, 10.0, 1.2)
+			sdStem := sdRoundRect(px, py, 13.3, 7.5, 18.7, 27.0, 1.2)
+			sd := math.Min(sdBar, sdStem)
+
+			fgA := smoothCoverage(sd, aaWidth) * fgMaxA
+			var haloA float64
+			if halo.A > 0 {
+				haloA = smoothCoverage(sd-0.85, aaWidth) * haloMaxA
+			}
+			outA := fgA + haloA*(1.0-fgA)
+			if outA <= 0 {
+				continue
+			}
+			a := uint8(math.Round(outA * 255.0))
+			if a == 0 {
+				continue
+			}
+			r := (float64(fg.R)*fgA + float64(halo.R)*haloA*(1.0-fgA)) / outA
+			g := (float64(fg.G)*fgA + float64(halo.G)*haloA*(1.0-fgA)) / outA
+			b := (float64(fg.B)*fgA + float64(halo.B)*haloA*(1.0-fgA)) / outA
+			img.SetNRGBA(x, y, color.NRGBA{
+				R: uint8(math.Round(r)),
+				G: uint8(math.Round(g)),
+				B: uint8(math.Round(b)),
+				A: a,
+			})
+		}
+	}
+	return img
 }
 
 func renderCheckImage(fg color.NRGBA) *image.NRGBA {

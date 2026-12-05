@@ -1,8 +1,8 @@
 #!/bin/bash
 # Cross-compile the native Windows 10/11 x64 GUI client and assemble in build/:
-#   TernaraTunnel.exe                 standalone Windows GUI binary (CGO_ENABLED=0)
-#   dist-win/TernaraTunnel/           executable + КАК УСТАНОВИТЬ.txt + Лицензии/ (+ seed if present)
-#   TernaraTunnel-Windows-x64.zip     delivery archive (UTF-8, no AppleDouble metadata)
+#   T.exe                 standalone Windows GUI binary (CGO_ENABLED=0)
+#   dist-win/T/           executable + КАК УСТАНОВИТЬ.txt + Лицензии/ (+ seed if present)
+#   T-Windows-x64.zip     delivery archive (UTF-8, no AppleDouble metadata)
 # A seeded folder/zip holds a Tailscale node state: never commit or publish build/.
 # NO_SEED=1 skips build/seed/ (node state, server-addr, forbidden-hosts).
 # VERSION must match CFBundleShortVersionString in packaging plists.
@@ -12,10 +12,10 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 GO="${GO:-/opt/homebrew/bin/go}"
 BUILD="$ROOT/build"
 SEED="$BUILD/seed"
-OUT_EXE="$BUILD/TernaraTunnel.exe"
-DIST="$BUILD/dist-win/TernaraTunnel"
-ZIP="$BUILD/TernaraTunnel-Windows-x64.zip"
-VERSION="${VERSION:-0.9.0}"
+OUT_EXE="$BUILD/T.exe"
+DIST="$BUILD/dist-win/T"
+ZIP="$BUILD/T-Windows-x64.zip"
+VERSION="${VERSION:-0.10.0}"
 NO_SEED="${NO_SEED:-}"
 EMBED_SERVER_ADDR="${EMBED_SERVER_ADDR:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
@@ -74,9 +74,9 @@ if [ "$NO_SEED" = 1 ] && [ -f "$SEED/server-addr" ]; then
 fi
 
 echo "==> assemble dist-win"
-rm -rf "$BUILD/dist-win" "$ZIP" "$BUILD/Claude Tunnel.exe" "$BUILD/Claude-Tunnel-Windows-x64.zip"
+rm -rf "$BUILD/dist-win" "$ZIP" "$BUILD/TernaraTunnel.exe" "$BUILD/TernaraTunnel-Windows-x64.zip" "$BUILD/Claude Tunnel.exe" "$BUILD/Claude-Tunnel-Windows-x64.zip"
 mkdir -p "$DIST/Лицензии"
-cp "$OUT_EXE" "$DIST/TernaraTunnel.exe"
+cp "$OUT_EXE" "$DIST/T.exe"
 cp "$ROOT/packaging/INSTALL-windows-ru.txt" "$DIST/КАК УСТАНОВИТЬ.txt"
 cp "$ROOT/docs/THIRD-PARTY.md" "$DIST/Лицензии/THIRD-PARTY.md"
 

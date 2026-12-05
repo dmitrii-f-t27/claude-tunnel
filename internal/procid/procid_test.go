@@ -82,6 +82,10 @@ func TestClassifyProcess(t *testing.T) {
 		{"win self claude tunnel exe", "", `C:\Program Files\Claude Tunnel\Claude Tunnel.exe`, rules.ProcSelf},
 		{"win self ternaratunnel path", "", `C:\TernaraTunnel\TernaraTunnel.exe`, rules.ProcSelf},
 		{"win self ternaratunnel exe", "TernaraTunnel.exe", "", rules.ProcSelf},
+		{"win self t.exe path", "", `C:\T\T.exe`, rules.ProcSelf},
+		{"win self t.exe quoted args", "", `"C:\Program Files\T\T.exe" --flag`, rules.ProcSelf},
+		{"win self t.exe procName", "T.exe", "", rules.ProcSelf},
+		{"non-self unix binary named t", "", "/usr/local/bin/t", rules.ProcOther},
 		{"self claude-tunnel", "claude-tunnel", "/Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel", rules.ProcSelf},
 		// 5 new browsers (macOS + Windows) & Tor/Mullvad exclusions.
 		{"mac comet app", "Comet", "/Applications/Comet.app/Contents/MacOS/Comet", rules.ProcComet},

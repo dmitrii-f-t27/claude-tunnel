@@ -209,11 +209,14 @@ func extractBaseExe(procName, cmdline string) string {
 // never logged.
 func ClassifyProcess(procName, cmdline string) uint32 {
 	cmdLower := strings.ToLower(strings.ReplaceAll(cmdline, `\`, `/`))
-	procLower := strings.ToLower(strings.TrimSuffix(baseNameCrossPlatform(procName), ".exe"))
-	base := strings.ToLower(strings.TrimSuffix(extractBaseExe(procName, cmdline), ".exe"))
+	rawBase := strings.ToLower(extractBaseExe(procName, cmdline))
+	rawProc := strings.ToLower(baseNameCrossPlatform(procName))
+	procLower := strings.TrimSuffix(rawProc, ".exe")
+	base := strings.TrimSuffix(rawBase, ".exe")
 
 	// Recognize our own binary names as ProcSelf (and never as Claude Desktop).
-	if base == "ternaratunnel" || base == "claude tunnel" || base == "claude-tunnel" ||
+	if rawBase == "t.exe" || rawProc == "t.exe" ||
+		base == "ternaratunnel" || base == "claude tunnel" || base == "claude-tunnel" ||
 		procLower == "ternaratunnel" || procLower == "claude tunnel" || procLower == "claude-tunnel" {
 		return rules.ProcSelf
 	}

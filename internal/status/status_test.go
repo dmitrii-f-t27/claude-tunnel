@@ -11,7 +11,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
+	"time"
 
 	"claude-tunnel/internal/proxy"
 )
@@ -186,4 +188,51 @@ func TestPACStates(t *testing.T) {
 	if AllOurs(got) || AllOurs(nil) {
 		t.Fatal("AllOurs")
 	}
+}
+
+func TestInternetReachable(t *testing.T) {
+	okDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		c1, c2 := net.Pipe()
+		c2.Close()
+		return c1, nil
+	}
+	if InternetReachable(context.Background(), okDial, nil) {
+		t.Fatal("empty addrs should return false")
+	}
+
+	failDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		return nil, errors.New("unreachable")
+	}
+	if InternetReachable(context.Background(), failDial, []string{"1.1.1.1:443", "8.8.8.8:443"}) {
+		t.Fatal("all-failing addrs should return false")
+	}
+
+	var wg sync.WaitGroup
+	wg.Add(1)
+	slowCancelled := make(chan struct{})
+	mixedDial := func(ctx context.Context, network, addr string) (net.Conn, error) {
+		if addr == "fast:443" {
+			c1, c2 := net.Pipe()
+			c2.Close()
+			return c1, nil
+		}
+		<-ctx.Done()
+		close(slowCancelled)
+		wg.Done()
+		return nil, ctx.Err()
+	}
+
+	start := time.Now()
+	if !InternetReachable(context.Background(), mixedDial, []string{"hang:443", "fast:443"}) {
+		t.Fatal("expected true when one probe succeeds")
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Fatalf("took %v waiting for fast success", d)
+	}
+	select {
+	case <-slowCancelled:
+	case <-time.After(time.Second):
+		t.Fatal("hanging probe context was not cancelled")
+	}
+	wg.Wait()
 }

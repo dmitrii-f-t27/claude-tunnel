@@ -59,7 +59,9 @@ type SubMenuView struct {
 // login item, optional pre-allocated submenus + overflow line, optional
 // checkable toggles, the actions, and an optional disabled small-font footer.
 type Spec struct {
+	Icon             Icon
 	Title            string
+	Tooltip          string
 	Lines            []string
 	SubMenus         SubMenuSpec
 	SubMenusOverflow bool
@@ -69,19 +71,23 @@ type Spec struct {
 	Footer           string
 }
 
-// Icon is the menu-bar icon shown next to the title.
+// Icon is the menu-bar / tray icon.
 type Icon int
 
 const (
 	IconNone Icon = iota
 	IconCheckTemplate
 	IconCheckGreen
+	IconTGray
+	IconTYellow
+	IconTGreen
 )
 
 // Handle updates a running menu. It is safe for concurrent use.
 type Handle interface {
 	SetIcon(icon Icon)
 	SetTitle(text string)
+	SetTooltip(text string)
 	// SetLine sets status line i; "" hides it.
 	SetLine(i int, text string)
 	// SetLogin shows the login item for url; "" hides it.
@@ -117,6 +123,7 @@ type tray struct {
 	mu             sync.Mutex
 	icon           Icon
 	title          string
+	tooltip        string
 	lineTexts      []string
 	url            string
 	overflowText   string
@@ -124,22 +131,21 @@ type tray struct {
 	actionsVisible []bool
 }
 
-func (t *tray) SetIcon(icon Icon) {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	if icon == t.icon {
-		return
-	}
-	t.icon = icon
-
+func applyTrayIcon(icon Icon) {
 	if runtime.GOOS == "windows" {
 		switch icon {
+		case IconTGray:
+			systray.SetIcon(tGrayIconICO())
+		case IconTYellow:
+			systray.SetIcon(tYellowIconICO())
+		case IconTGreen:
+			systray.SetIcon(tGreenIconICO())
 		case IconCheckGreen:
 			systray.SetIcon(checkGreenIconICO())
 		case IconCheckTemplate:
 			systray.SetIcon(checkAmberIconICO())
 		default:
-			systray.SetIcon(checkAmberIconICO())
+			systray.SetIcon(tGrayIconICO())
 		}
 		return
 	}
@@ -150,11 +156,27 @@ func (t *tray) SetIcon(icon Icon) {
 		systray.SetTemplateIcon(b, b)
 	case IconCheckGreen:
 		systray.SetIcon(checkGreenIconPNG())
+	case IconTGray:
+		systray.SetIcon(tGrayIconPNG())
+	case IconTYellow:
+		systray.SetIcon(tYellowIconPNG())
+	case IconTGreen:
+		systray.SetIcon(tGreenIconPNG())
 	default:
 		// systray_darwin.go indexes &iconBytes[0]; a single non-image byte
 		// avoids a nil/empty slice panic and clears statusItem.button.image.
 		systray.SetIcon([]byte{0})
 	}
+}
+
+func (t *tray) SetIcon(icon Icon) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if icon == t.icon {
+		return
+	}
+	t.icon = icon
+	applyTrayIcon(icon)
 }
 
 func (t *tray) SetTitle(text string) {
@@ -165,17 +187,19 @@ func (t *tray) SetTitle(text string) {
 	}
 	t.title = text
 	if runtime.GOOS == "windows" {
-		systray.SetTooltip("Claude Tunnel — " + text)
-		if t.icon == IconNone {
-			if text == "Claude: OK" {
-				systray.SetIcon(checkGreenIconICO())
-			} else {
-				systray.SetIcon(checkAmberIconICO())
-			}
-		}
 		return
 	}
 	systray.SetTitle(text)
+}
+
+func (t *tray) SetTooltip(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if text == t.tooltip {
+		return
+	}
+	t.tooltip = text
+	systray.SetTooltip(text)
 }
 
 func (t *tray) SetLine(i int, text string) {
@@ -318,15 +342,28 @@ func (t *tray) SetLogin(url string) {
 // the menu loop ends.
 func Run(spec Spec, ready func(Handle), exit func()) {
 	systray.Run(func() {
+		initTooltip := spec.Tooltip
+		if initTooltip == "" {
+			initTooltip = "Claude Tunnel"
+		}
+		initIcon := spec.Icon
 		if runtime.GOOS == "windows" {
-			systray.SetIcon(checkAmberIconICO())
-			systray.SetTooltip("Claude Tunnel — " + spec.Title)
+			if initIcon == IconNone {
+				initIcon = IconTYellow
+			}
+			applyTrayIcon(initIcon)
+			systray.SetTooltip(initTooltip)
 		} else {
 			systray.SetTitle(spec.Title)
-			systray.SetTooltip("Claude Tunnel")
+			if initIcon != IconNone {
+				applyTrayIcon(initIcon)
+			}
+			systray.SetTooltip(initTooltip)
 		}
 		t := &tray{
+			icon:           initIcon,
 			title:          spec.Title,
+			tooltip:        initTooltip,
 			lineTexts:      append([]string(nil), spec.Lines...),
 			subMenus:       make([]subMenuSlot, spec.SubMenus.Slots),
 			togglesChecked: make([]bool, len(spec.Toggles)),
@@ -461,6 +498,7 @@ type headless struct {
 	mu       sync.Mutex
 	icon     Icon
 	title    string
+	tooltip  string
 	lines    []string
 	url      string
 	subMenus []SubMenuView
@@ -474,7 +512,9 @@ type headless struct {
 func Headless(spec Spec, logf func(format string, args ...any)) Handle {
 	h := &headless{
 		logf:     logf,
+		icon:     spec.Icon,
 		title:    spec.Title,
+		tooltip:  spec.Tooltip,
 		lines:    append([]string(nil), spec.Lines...),
 		subMenus: make([]SubMenuView, spec.SubMenus.Slots),
 	}
@@ -499,6 +539,17 @@ func (h *headless) SetTitle(text string) {
 	if text != h.title {
 		h.title = text
 		h.logf("status: %s", text)
+	}
+}
+
+func (h *headless) SetTooltip(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if text != h.tooltip {
+		h.tooltip = text
+		if h.title == "" && text != "" {
+			h.logf("status: %s", text)
+		}
 	}
 }
 

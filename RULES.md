@@ -38,7 +38,7 @@
 - Обратимые CLI-конфиги (`~/.claude/settings.json`, `~/.codex/config.toml` с учётом произвольных `[table]`-заголовков, `~/.gemini/.env`): клиент никогда не создаёт отсутствующие каталоги `~/.codex` и `~/.gemini`, хранит `.orig` и state-запись, и при «Выключить» / `-uninstall` или снятии ручной галочки не затирает ручные правки пользователя.
 - Распознавание процесса на macOS (`internal/procid`): в `netstat -anv -p tcp` имена процессов содержат пробелы и обрезаются до 16 символов, а также присутствуют парные серверные сокеты (`local` с портом прокси). Парсер берёт только клиентские `ESTABLISHED`-сокеты (`foreign` = порт прокси) и уточняет путь через `ps -p <pid> -o args=`; `cmdline` никогда не пишется в лог.
 - Клиент не меняет системные настройки при флаге `-no-system`, переменной окружения `CLAUDE_TUNNEL_NO_SYSTEM`, наличии серверного state-каталога (`ClaudeTunnelServer`) или запуске из App Translocation / read-only тома.
-- Заголовок меню `Claude: OK` допустим **только** когда одновременно работает туннель и доказана блокировка прямого доступа к Claude по IPv4 и IPv6.
+- Клиентский значок `T` (решение `cl_client_icon` в `specs/client_rules.t27`, рендер `renderTImage` 32×32 PNG / 32-bpp DIB `.ico` с микро-ореолом у жёлтой `T`, подсказка `"T — ..."`): зелёная `T` (`IconTGreen`) допустима **только** когда одновременно работает туннель и доказана блокировка прямого доступа к Claude по IPv4 и IPv6; жёлтая `T` (`IconTYellow`) при открытом прямом доступе или проблеме с туннелем при наличии интернета (`status.InternetReachable`); серая `T` (`IconTGray`), когда нет ни туннеля, ни публичного интернета. На macOS клиент задаёт `Title: ""` + `Icon` (`NSImageOnly` в `systray_darwin.m`); сервер `CTS` сохраняет текстовый заголовок и галочку.
 
 ### Сервер, `launchd` и отказ от плохого пути
 - Сервер отказывается запускаться со смонтированного `.dmg` (read-only том) или из App Translocation (`sv_bad_place`).
@@ -57,10 +57,10 @@
 - Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
-### Нативный Windows 10/11 x64 клиент (`CGO_ENABLED=0`)
-- Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): оранжевая (`#FF9F0A`, `IconCheckTemplate` / старт), зелёная (`#28CD41`, `IconCheckGreen`), серая (`#8E8E93`, `IconNone`). `SetTitle` обновляет tooltip трея (`Claude Tunnel — ...`).
+### Нативный Windows 10/11 x64 клиент (`CGO_ENABLED=0`, `T.exe`)
+- Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): для клиента — 3-цветная буква `T` (зелёная `#28CD41`, жёлтая `#FFC400` с микро-ореолом, серая `#8E8E93`), для сервера — галочка. `SetTitle` на Windows не перезаписывает tooltip, статусы задаются через `SetTooltip("T — ...")`, заголовки диалогов `MessageBoxW` — `"T"`.
 - Системная настройка (`internal/sysconf/apply_windows.go`, `internal/status/pac_windows.go`): PAC (`HKCU\...\Internet Settings\AutoConfigURL`) обновляется с вызовом WinINet `InternetSetOptionW` (`39`/`37`), автозапуск пишется в `HKCU\...\Run`, а правила Защитника Windows (`Claude Tunnel Block Direct IPv4` / `IPv6` на `160.79.104.0/23` и `2607:6bc0::/48`) ставятся/снимаются единым UAC-запросом через `ShellExecuteExW` (`runas`, `cmd.exe /d /c ...`, скрытое окно); проверка `FirewallRulesExist` выполняется через `netsh advfirewall firewall show rule` без прав администратора.
-- Идентификация локальных процессов (`internal/procid/procid_windows.go`): чтение IPv4/IPv6-таблиц через `GetExtendedTcpTable` и пути `.exe` через `QueryFullProcessImageNameW` (для `node.exe`/`bun.exe` — командная строка через `NtQueryInformationProcess` `ProcessCommandLineInformation = 60` с проверкой границ буфера), учёт путей с пробелами без кавычек и распознавание `TernaraTunnel.exe` / `Claude Tunnel.exe` как `CL_PROC_SELF`.
+- Идентификация локальных процессов (`internal/procid/procid_windows.go`): чтение IPv4/IPv6-таблиц через `GetExtendedTcpTable` и пути `.exe` через `QueryFullProcessImageNameW` (для `node.exe`/`bun.exe` — командная строка через `NtQueryInformationProcess` `ProcessCommandLineInformation = 60` с проверкой границ буфера), учёт путей с пробелами без кавычек и распознавание `T.exe` / `TernaraTunnel.exe` / `Claude Tunnel.exe` как `CL_PROC_SELF`.
 - Буфер обмена (`pbcopy` в `cmd/claude-tunnel/platform_windows.go`): UTF-16 `CF_UNICODETEXT` с `CRLF` через `RtlMoveMemory` (без `clip.exe`, чтобы не портить кириллицу в отчётах).
 
 ### Публичный экспорт и гигиена секретов
@@ -94,11 +94,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.9.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.10.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.9.0.dmg
-NO_SEED=1 VERSION=0.9.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.10.0.dmg
+NO_SEED=1 VERSION=0.10.0 bash scripts/build-windows.sh
 ```
 
 ---

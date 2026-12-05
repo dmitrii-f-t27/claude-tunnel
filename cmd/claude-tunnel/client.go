@@ -375,23 +375,19 @@ func (c *client) collect(ctx context.Context) checkResult {
 	var d net.Dialer
 	r.V4Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddr)
 	r.V6Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddrV6)
+	if r.TunnelOK || !r.V4Blocked || !r.V6Blocked {
+		r.InternetOK = true
+	} else {
+		r.InternetOK = status.InternetReachable(ctx, d.DialContext, status.InternetProbeAddrs)
+	}
 	return r
-}
-
-func clientTrayIcon(goos, title string) ui.Icon {
-	if goos != "windows" {
-		return ui.IconNone
-	}
-	if title == titleOK {
-		return ui.IconCheckGreen
-	}
-	return ui.IconNone
 }
 
 func (c *client) show(r checkResult) {
 	v := viewOf(r)
-	c.h.SetIcon(clientTrayIcon(runtime.GOOS, v.Title))
+	c.h.SetIcon(v.Icon)
 	c.h.SetTitle(v.Title)
+	c.h.SetTooltip(v.Tooltip)
 	for i, l := range v.Lines {
 		c.h.SetLine(i, l)
 	}

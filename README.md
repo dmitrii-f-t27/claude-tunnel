@@ -3,8 +3,8 @@
 Claude Tunnel sends Claude traffic of a laptop through a Mac at home, over a private
 [Tailscale](https://tailscale.com) network, so Claude sees the home connection. It builds
 from one Go codebase into a macOS server (`Claude Tunnel Server.app`), a macOS menu-bar
-client (`Claude Tunnel.app`), and a native Windows 10/11 x64 tray client (`TernaraTunnel.exe`,
-archived as `TernaraTunnel-Windows-x64.zip`):
+client (`Claude Tunnel.app`), and a native Windows 10/11 x64 tray client (`T.exe`,
+archived as `T-Windows-x64.zip`):
 
 - **Claude Tunnel Server** runs on the home Mac under launchd. It joins the tailnet as the
   node `claude-tunnel-server` (Tailscale is embedded through `tsnet`) and runs an HTTP
@@ -33,8 +33,10 @@ archived as `TernaraTunnel-Windows-x64.zip`):
   and WinINet `AutoConfigURL` points browsers at `http://127.0.0.1:17891/proxy.pac`.
 - The client refuses to change the system on the server Mac, and a client bundle that
   carries a host-guard list refuses to start on the Macs named in it.
-- The menu title is `Claude: OK` only when the tunnel works and a direct connection to
-  Claude is blocked on IPv4 and IPv6.
+- The client shows a minimalist `T` tray/menu-bar icon (tooltip `"T"` / `"T — …"`): green only
+  when the tunnel works and direct access to Claude is blocked on both IPv4 and IPv6,
+  yellow when direct access is open or internet is reachable but the tunnel is down, and
+  gray when neither the tunnel nor public internet is reachable.
 
 **A seeded client bundle is a credential, never publish it.** `scripts/build.sh` can put a
 Tailscale node state into the client bundle (`build/seed/`), so the laptop joins without a
@@ -48,7 +50,7 @@ The decisions of the app are written in t27 specs in `specs/`:
 |---|---|
 | `proxy_rules.t27` | CONNECT verdicts (method, host, port 443, after resolve, after dial) and the address classes: which IPv4 and IPv6 addresses may be dialed; the listen port 8443 |
 | `pac_rules.t27` | the Claude domain list the PAC file is built from; a reference host rule that the tests use |
-| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision; the local ports 17890 and 17891 |
+| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, client tray icon (`cl_client_icon`: green/yellow/gray), line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision; the local ports 17890 and 17891 |
 | `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done, plus per-client ACL verdicts (`sv_peer_allowed`, `sv_client_state`, `sv_show_unblock_all`) |
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
@@ -94,9 +96,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.9.0 bash scripts/build.sh
+VERSION=0.10.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.9.0 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.10.0 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/Claude-Tunnel-<version>.dmg`) comes only from an
@@ -104,10 +106,10 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.9.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.10.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.9.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.10.0.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):
@@ -121,7 +123,7 @@ The client is universal (arm64 and x86_64), the server arm64; both are signed ad
 
 ## Menus
 
-Client (`Claude: OK` / `Claude: НЕТ`):
+Client (three-color `T` icon — tooltip `"T — Туннель работает"` / `"T — Туннель не работает"` / `"T — Нет интернета"`):
 
 - «Через туннель:» checkboxes — per-app routing persisted in `apps.json` (`Antigravity`, `Orca`, `Claude`, `Codex`, `ChatGPT`, `Gemini` enabled by default; `Google Chrome`, `Comet`, `BrowserClaw`, `BrowserOS`, `BrowserOS neo`, `Firefox` opt-in off by default, sending only enabled AI/Orca domains when off and all HTTPS/WSS browser traffic when on). Self-checks always tunnel.
 - «Переподключить» — restart the tailnet node.

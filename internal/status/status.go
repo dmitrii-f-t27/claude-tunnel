@@ -28,7 +28,14 @@ const (
 	DirectAddrV6 = "[2607:6bc0::10]:443"
 	// DirectTimeout bounds the direct dial.
 	DirectTimeout = 3 * time.Second
+	// InternetTimeout bounds the parallel public-internet reachability check.
+	InternetTimeout = 2500 * time.Millisecond
 )
+
+// InternetProbeAddrs are public TLS endpoints probed in parallel when the
+// tunnel is down and direct Anthropic dials fail, to tell "no internet" apart
+// from "tunnel issue".
+var InternetProbeAddrs = []string{"1.1.1.1:443", "8.8.8.8:443", "[2606:4700:4700::1111]:443"}
 
 // DialFunc dials a network address.
 type DialFunc func(ctx context.Context, network, addr string) (net.Conn, error)
@@ -97,6 +104,37 @@ func DirectBlocked(ctx context.Context, dial DialFunc, addr string) bool {
 		return true
 	}
 	c.Close()
+	return false
+}
+
+// InternetReachable probes addrs in parallel and returns true as soon as any
+// TCP dial succeeds (cancelling the remaining probes), or false if addrs is
+// empty or every dial fails within InternetTimeout.
+func InternetReachable(ctx context.Context, dial DialFunc, addrs []string) bool {
+	if len(addrs) == 0 {
+		return false
+	}
+	probeCtx, cancel := context.WithTimeout(ctx, InternetTimeout)
+	defer cancel()
+
+	res := make(chan bool, len(addrs))
+	for _, addr := range addrs {
+		go func(target string) {
+			c, err := dial(probeCtx, "tcp", target)
+			if err != nil {
+				res <- false
+				return
+			}
+			_ = c.Close()
+			res <- true
+		}(addr)
+	}
+	for range addrs {
+		if <-res {
+			cancel()
+			return true
+		}
+	}
 	return false
 }
 

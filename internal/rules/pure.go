@@ -232,6 +232,12 @@ const (
 )
 
 const (
+	pureCLIconGray   uint32 = 0
+	pureCLIconYellow uint32 = 1
+	pureCLIconGreen  uint32 = 2
+)
+
+const (
 	pureCLAppChrome       uint32 = 1
 	pureCLAppAntigravity  uint32 = 2
 	pureCLAppClaude       uint32 = 4
@@ -329,6 +335,16 @@ func pureClientAllOurs(total, ours int) bool {
 
 func pureClientTitleOK(tunnelOK, v4Blocked, v6Blocked bool) bool {
 	return tunnelOK && v4Blocked && v6Blocked
+}
+
+func pureClientIcon(tunnelOK, v4Blocked, v6Blocked, internetOK bool) uint32 {
+	if pureClientTitleOK(tunnelOK, v4Blocked, v6Blocked) {
+		return pureCLIconGreen
+	}
+	if tunnelOK || internetOK {
+		return pureCLIconYellow
+	}
+	return pureCLIconGray
 }
 
 func pureClientDirect(tunnelOK, v4Blocked, v6Blocked bool) int {

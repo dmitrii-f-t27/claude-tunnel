@@ -44,7 +44,7 @@ func Notice(message string) {
 }
 
 func showMessageBox(message string, flags uint32) {
-	titlePtr, err := windows.UTF16PtrFromString("Claude Tunnel")
+	titlePtr, err := windows.UTF16PtrFromString("T")
 	if err != nil {
 		return
 	}

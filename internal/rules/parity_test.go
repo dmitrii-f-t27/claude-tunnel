@@ -86,6 +86,9 @@ func TestPureParityConstants(t *testing.T) {
 		{"ProcBrowserClawNeo", ProcBrowserClawNeo, pureCLProcBrowserClawNeo},
 		{"ProcFirefox", ProcFirefox, pureCLProcFirefox},
 		{"ProcOrca", ProcOrca, pureCLProcOrca},
+		{"ClientIconGray", ClientIconGray, pureCLIconGray},
+		{"ClientIconYellow", ClientIconYellow, pureCLIconYellow},
+		{"ClientIconGreen", ClientIconGreen, pureCLIconGreen},
 		{"ModeOn", ModeOn, pureSVModeOn},
 		{"ModeOff", ModeOff, pureSVModeOff},
 		{"ActDisable", ActDisable, pureSVActDisable},
@@ -318,6 +321,9 @@ func TestPureParityClient(t *testing.T) {
 					}
 					if ClientBadPlace(a, b, c, d) != pureClientBadPlace(a, b, c, d) {
 						t.Fatalf("ClientBadPlace(%v,%v,%v,%v)", a, b, c, d)
+					}
+					if ClientIcon(a, b, c, d) != pureClientIcon(a, b, c, d) {
+						t.Fatalf("ClientIcon(%v,%v,%v,%v)", a, b, c, d)
 					}
 				}
 			}

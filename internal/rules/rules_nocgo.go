@@ -120,6 +120,13 @@ const (
 	AlertNoProtection int = pureCLAlertNoProtection
 )
 
+// Client tray icon codes (specs/client_rules.t27).
+const (
+	ClientIconGray   uint32 = pureCLIconGray
+	ClientIconYellow uint32 = pureCLIconYellow
+	ClientIconGreen  uint32 = pureCLIconGreen
+)
+
 // App bitmask and process kind constants (specs/client_rules.t27).
 const (
 	AppChrome       uint32 = pureCLAppChrome
@@ -198,6 +205,12 @@ func ClientAllOurs(total, ours int) bool {
 // ClientTitleOK reports whether the client title is OK.
 func ClientTitleOK(tunnelOK, v4Blocked, v6Blocked bool) bool {
 	return pureClientTitleOK(tunnelOK, v4Blocked, v6Blocked)
+}
+
+// ClientIcon returns the client tray icon code (ClientIconGray,
+// ClientIconYellow, or ClientIconGreen).
+func ClientIcon(tunnelOK, v4Blocked, v6Blocked, internetOK bool) uint32 {
+	return pureClientIcon(tunnelOK, v4Blocked, v6Blocked, internetOK)
 }
 
 // ClientDirect is the direct-access line code.

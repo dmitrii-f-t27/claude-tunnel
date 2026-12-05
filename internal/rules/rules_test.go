@@ -193,6 +193,11 @@ func TestWrappersSmoke(t *testing.T) {
 		ClientPACState(true, false, true) == PACStateNone && ClientPACState(false, true, false) == PACStateNone)
 	check("ClientAllOurs", !ClientAllOurs(0, 0) && ClientAllOurs(2, 2) && !ClientAllOurs(2, 1))
 	check("ClientTitleOK", ClientTitleOK(true, true, true) && !ClientTitleOK(true, true, false))
+	check("ClientIcon constants", ClientIconGray == 0 && ClientIconYellow == 1 && ClientIconGreen == 2)
+	check("ClientIcon", ClientIcon(true, true, true, false) == ClientIconGreen &&
+		ClientIcon(false, true, true, true) == ClientIconYellow &&
+		ClientIcon(true, false, true, false) == ClientIconYellow &&
+		ClientIcon(false, true, true, false) == ClientIconGray)
 	check("ClientDirect", ClientDirect(true, true, true) == DirectClosed && ClientDirect(false, true, true) == DirectUnchecked &&
 		ClientDirect(true, false, true) == DirectOpen)
 	check("ClientSites", ClientSites(false, true) == SitesUnchecked && ClientSites(true, true) == SitesYes && ClientSites(true, false) == SitesNo)

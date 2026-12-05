@@ -68,11 +68,11 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 		Actions: []Action{
 			{Title: "a0"},
 		},
-		Footer: "Ternara lab · v0.8.0",
+		Footer: "Ternara lab · v0.10.0",
 	}, func(string, ...any) {})
 
 	var wg sync.WaitGroup
-	icons := []Icon{IconNone, IconCheckTemplate, IconCheckGreen}
+	icons := []Icon{IconNone, IconCheckTemplate, IconCheckGreen, IconTGray, IconTYellow, IconTGreen}
 	for g := 0; g < 8; g++ {
 		wg.Add(1)
 		go func(id int) {
@@ -80,6 +80,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 			for i := 0; i < 100; i++ {
 				h.SetIcon(icons[(id+i)%len(icons)])
 				h.SetTitle("t")
+				h.SetTooltip("T — test")
 				h.SetLine(0, "x")
 				h.SetActionVisible(0, i%2 == 0)
 				h.SetToggleChecked(i%2, (id+i)%2 == 0)
@@ -104,7 +105,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 
 func TestStyleFooterItemSmallSafe(t *testing.T) {
 	styleFooterItemSmall("")
-	styleFooterItemSmall("Ternara lab · v0.8.0")
+	styleFooterItemSmall("Ternara lab · v0.10.0")
 }
 
 func TestEncodeICO(t *testing.T) {
@@ -179,6 +180,89 @@ func TestEncodeICO(t *testing.T) {
 		}
 		if opaqueFG == 0 {
 			t.Fatalf("%s: expected opaque checkmark pixels", tc.name)
+		}
+	}
+}
+
+func TestTIconsPNGAndICO(t *testing.T) {
+	tCases := []struct {
+		name  string
+		png   []byte
+		ico   []byte
+		color color.NRGBA
+		halo  bool
+	}{
+		{"green", tGreenIconPNG(), tGreenIconICO(), tGreenColor, false},
+		{"yellow", tYellowIconPNG(), tYellowIconICO(), tYellowColor, true},
+		{"gray", tGrayIconPNG(), tGrayIconICO(), tGrayColor, false},
+	}
+	for _, tc := range tCases {
+		img, err := png.Decode(bytes.NewReader(tc.png))
+		if err != nil {
+			t.Fatalf("%s PNG decode: %v", tc.name, err)
+		}
+		b := img.Bounds()
+		if b.Dx() != 32 || b.Dy() != 32 {
+			t.Fatalf("%s PNG size %dx%d, want 32x32", tc.name, b.Dx(), b.Dy())
+		}
+		for _, pt := range [][2]int{{16, 7}, {16, 17}} {
+			c := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
+			if c != tc.color {
+				t.Fatalf("%s center pixel (%d,%d) = %+v, want %+v", tc.name, pt[0], pt[1], c, tc.color)
+			}
+		}
+		corner := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
+		if corner.A != 0 {
+			t.Fatalf("%s corner (0,0) = %+v, want transparent", tc.name, corner)
+		}
+		haloPixels := 0
+		for y := 0; y < 32; y++ {
+			for x := 0; x < 32; x++ {
+				c := color.NRGBAModel.Convert(img.At(x, y)).(color.NRGBA)
+				if c.A > 0 && c.A <= 90 && c.R < 50 && c.G < 50 && c.B < 50 {
+					haloPixels++
+				}
+			}
+		}
+		if tc.halo && haloPixels == 0 {
+			t.Fatalf("%s PNG expected translucent dark halo pixels", tc.name)
+		}
+		if !tc.halo && haloPixels != 0 {
+			t.Fatalf("%s PNG unexpected %d halo pixels", tc.name, haloPixels)
+		}
+
+		const wantICOLen = 6 + 16 + 40 + 4096 + 128
+		if len(tc.ico) != wantICOLen {
+			t.Fatalf("%s ICO len = %d, want %d", tc.name, len(tc.ico), wantICOLen)
+		}
+		if binary.LittleEndian.Uint16(tc.ico[2:4]) != 1 || binary.LittleEndian.Uint16(tc.ico[4:6]) != 1 {
+			t.Fatalf("%s ICO bad ICONDIR header", tc.name)
+		}
+		if tc.ico[6] != 32 || tc.ico[7] != 32 || binary.LittleEndian.Uint16(tc.ico[36:38]) != 32 {
+			t.Fatalf("%s ICO bad dimensions/bpp", tc.name)
+		}
+		andMask := tc.ico[62+4096:]
+		hasZero, hasOne := false, false
+		for _, v := range andMask {
+			if v != 0 {
+				hasOne = true
+			}
+			if v != 0xff {
+				hasZero = true
+			}
+		}
+		if !hasZero || !hasOne {
+			t.Fatalf("%s ICO AND mask expected mixed opaque/transparent bits", tc.name)
+		}
+		xorPix := tc.ico[62 : 62+4096]
+		opaqueMatch := 0
+		for i := 0; i < len(xorPix); i += 4 {
+			if xorPix[i+3] == 255 && xorPix[i+2] == tc.color.R && xorPix[i+1] == tc.color.G && xorPix[i] == tc.color.B {
+				opaqueMatch++
+			}
+		}
+		if opaqueMatch == 0 {
+			t.Fatalf("%s ICO missing opaque T pixels matching %+v", tc.name, tc.color)
 		}
 	}
 }

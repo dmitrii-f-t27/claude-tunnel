@@ -156,8 +156,9 @@ type checkResult struct {
 	SitesChecked bool
 	PAC          []status.ServicePAC
 
-	V4Blocked bool
-	V6Blocked bool
+	V4Blocked  bool
+	V6Blocked  bool
+	InternetOK bool
 
 	Seeded            bool
 	ProtectionMissing bool
@@ -167,7 +168,9 @@ type checkResult struct {
 
 // menuView is what the client menu shows for one checkResult.
 type menuView struct {
+	Icon        ui.Icon
 	Title       string
+	Tooltip     string
 	Lines       [numLines]string
 	Login       string // login URL to offer, or ""
 	ShowInstall bool
@@ -203,14 +206,24 @@ func directWord(code int) string {
 	return "ОТКРЫТ"
 }
 
-// viewOf maps check results to the menu title and lines. The decisions are
-// in specs/client_rules.t27; this function only adds the texts. The title
-// is "Claude: OK" only when the tunnel works and direct access is blocked.
-// "закрыт" needs a working tunnel in the same run: without internet a
-// failed direct dial proves nothing.
+// viewOf maps check results to the menu icon, tooltip, and lines. The
+// decisions are in specs/client_rules.t27; this function only adds the texts.
+// Green ("T — Туннель работает") needs a working tunnel and proven direct IPv4+IPv6
+// blocking; "закрыт" needs a working tunnel in the same run.
 func viewOf(r checkResult) menuView {
 	var v menuView
-	v.Title = word(rules.ClientTitleOK(r.TunnelOK, r.V4Blocked, r.V6Blocked), titleOK, titleNo)
+	v.Title = ""
+	switch rules.ClientIcon(r.TunnelOK, r.V4Blocked, r.V6Blocked, r.InternetOK) {
+	case rules.ClientIconGreen:
+		v.Icon = ui.IconTGreen
+		v.Tooltip = "T — Туннель работает"
+	case rules.ClientIconYellow:
+		v.Icon = ui.IconTYellow
+		v.Tooltip = "T — Туннель не работает"
+	default:
+		v.Icon = ui.IconTGray
+		v.Tooltip = "T — Нет интернета"
+	}
 
 	v.Lines[lineTunnel] = "Туннель: " + word(r.TunnelOK, "подключён", "нет")
 	if r.ExitIP != "" {
@@ -258,7 +271,9 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyRepo
 		}
 	}
 	return ui.Spec{
-		Title: titleNo,
+		Icon:    ui.IconTYellow,
+		Title:   "",
+		Tooltip: "T",
 		Lines: []string{
 			"Туннель: проверка…",
 			"Выход: проверка…",

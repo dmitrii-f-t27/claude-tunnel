@@ -33,29 +33,12 @@ func TestModeFromExe(t *testing.T) {
 		"/x/claude-tunnel-server-copy":             "client",
 		`C:\Claude Tunnel\Claude Tunnel.exe`:       "client",
 		`C:\TernaraTunnel\TernaraTunnel.exe`:      "client",
+		`C:\T\T.exe`:                              "client",
 		`C:\Claude Tunnel\claude-tunnel-server.exe`: "server",
 	}
 	for exe, want := range cases {
 		if got := modeFromExe(exe); got != want {
 			t.Errorf("modeFromExe(%q) = %q, want %q", exe, got, want)
-		}
-	}
-}
-
-func TestClientTrayIcon(t *testing.T) {
-	cases := []struct {
-		goos, title string
-		want        ui.Icon
-	}{
-		{"darwin", titleOK, ui.IconNone},
-		{"darwin", titleNo, ui.IconNone},
-		{"windows", titleOK, ui.IconCheckGreen},
-		{"windows", titleNo, ui.IconNone},
-		{"windows", "Claude: ...", ui.IconNone},
-	}
-	for _, tc := range cases {
-		if got := clientTrayIcon(tc.goos, tc.title); got != tc.want {
-			t.Errorf("clientTrayIcon(%q, %q) = %v, want %v", tc.goos, tc.title, got, tc.want)
 		}
 	}
 }
@@ -269,13 +252,20 @@ func TestViewOf(t *testing.T) {
 	ok := checkResult{
 		State: "Running", TunnelOK: true, ExitIP: "203.0.113.7", Country: "XX", CodeOK: true,
 		SitesChecked: true, PAC: []status.ServicePAC{{Service: "Wi-Fi", State: status.PACOurs}},
-		V4Blocked: true, V6Blocked: true, Server: serverPeer{Found: true, Online: true}, Seeded: true,
+		V4Blocked: true, V6Blocked: true, InternetOK: true,
+		Server: serverPeer{Found: true, Online: true}, Seeded: true,
 	}
+	const (
+		tipGreen  = "T — Туннель работает"
+		tipYellow = "T — Туннель не работает"
+		tipGray   = "T — Нет интернета"
+	)
 	type want struct {
-		title string
-		lines map[int]string
-		login string
-		inst  bool
+		icon    ui.Icon
+		tooltip string
+		lines   map[int]string
+		login   string
+		inst    bool
 	}
 	mod := func(f func(*checkResult)) checkResult { r := ok; f(&r); return r }
 	cases := []struct {
@@ -283,7 +273,7 @@ func TestViewOf(t *testing.T) {
 		in   checkResult
 		want want
 	}{
-		{"all good", ok, want{titleOK, map[int]string{
+		{"all good", ok, want{ui.IconTGreen, tipGreen, map[int]string{
 			lineTunnel: "Туннель: подключён",
 			lineExit:   "Выход: 203.0.113.7, XX",
 			lineCode:   "Claude Code → туннель: да",
@@ -293,39 +283,45 @@ func TestViewOf(t *testing.T) {
 			lineAlert:  "",
 		}, "", false}},
 		{"no internet: direct not proven", mod(func(r *checkResult) {
-			r.TunnelOK, r.ExitIP, r.Server.Online = false, "", false
-		}), want{titleNo, map[int]string{
+			r.TunnelOK, r.InternetOK, r.ExitIP, r.Server.Online = false, false, "", false
+		}), want{ui.IconTGray, tipGray, map[int]string{
 			lineTunnel: "Туннель: нет",
 			lineExit:   "Выход: —",
 			lineDirect: "Прямой доступ к Claude: не проверено",
 			lineServer: "Сервер дома: не в сети",
 		}, "", false}},
-		{"direct open", mod(func(r *checkResult) { r.V6Blocked = false }), want{titleNo, map[int]string{
+		{"tunnel down, internet reachable", mod(func(r *checkResult) {
+			r.TunnelOK, r.InternetOK, r.ExitIP, r.Server.Online = false, true, "", false
+		}), want{ui.IconTYellow, tipYellow, map[int]string{
+			lineTunnel: "Туннель: нет",
+			lineDirect: "Прямой доступ к Claude: не проверено",
+		}, "", false}},
+		{"direct open", mod(func(r *checkResult) { r.V6Blocked = false }), want{ui.IconTYellow, tipYellow, map[int]string{
 			lineDirect: "Прямой доступ к Claude: ОТКРЫТ",
 		}, "", false}},
-		{"direct open without tunnel", mod(func(r *checkResult) { r.TunnelOK, r.V4Blocked = false, false }), want{titleNo, map[int]string{
+		{"direct open without tunnel", mod(func(r *checkResult) { r.TunnelOK, r.V4Blocked = false, false }), want{ui.IconTYellow, tipYellow, map[int]string{
 			lineDirect: "Прямой доступ к Claude: ОТКРЫТ",
 		}, "", false}},
-		{"sites not ours", mod(func(r *checkResult) { r.PAC = []status.ServicePAC{{Service: "Wi-Fi", State: status.PACNone}} }), want{titleOK, map[int]string{
+		{"sites not ours", mod(func(r *checkResult) { r.PAC = []status.ServicePAC{{Service: "Wi-Fi", State: status.PACNone}} }), want{ui.IconTGreen, tipGreen, map[int]string{
 			lineSites: "Сайты Claude → туннель: нет",
 		}, "", false}},
-		{"sites unchecked", mod(func(r *checkResult) { r.SitesChecked = false }), want{titleOK, map[int]string{
+		{"sites unchecked", mod(func(r *checkResult) { r.SitesChecked = false }), want{ui.IconTGreen, tipGreen, map[int]string{
 			lineSites: "Сайты Claude → туннель: не проверено",
 		}, "", false}},
 		{"seeded needs login", mod(func(r *checkResult) {
 			r.State, r.AuthURL, r.TunnelOK = "NeedsLogin", "https://login.tailscale.com/a/x", false
-		}), want{titleNo, map[int]string{lineAlert: alertRebuild}, "", false}},
+		}), want{ui.IconTYellow, tipYellow, map[int]string{lineAlert: alertRebuild}, "", false}},
 		{"unseeded needs login", mod(func(r *checkResult) {
 			r.State, r.AuthURL, r.TunnelOK, r.Seeded = "NeedsLogin", "https://login.tailscale.com/a/x", false, false
-		}), want{titleNo, map[int]string{lineAlert: ""}, "https://login.tailscale.com/a/x", false}},
-		{"protection missing", mod(func(r *checkResult) { r.ProtectionMissing = true }), want{titleOK, map[int]string{
+		}), want{ui.IconTYellow, tipYellow, map[int]string{lineAlert: ""}, "https://login.tailscale.com/a/x", false}},
+		{"protection missing", mod(func(r *checkResult) { r.ProtectionMissing = true }), want{ui.IconTGreen, tipGreen, map[int]string{
 			lineAlert: alertNoProtection,
 		}, "", true}},
 	}
 	for _, c := range cases {
 		v := viewOf(c.in)
-		if v.Title != c.want.title {
-			t.Errorf("%s: title %q, want %q", c.name, v.Title, c.want.title)
+		if v.Title != "" || v.Icon != c.want.icon || v.Tooltip != c.want.tooltip {
+			t.Errorf("%s: (%q, icon=%v, tip=%q), want (\"\", %v, %q)", c.name, v.Title, v.Icon, v.Tooltip, c.want.icon, c.want.tooltip)
 		}
 		for i, l := range c.want.lines {
 			if v.Lines[i] != l {
@@ -355,7 +351,18 @@ func refAllOurs(states []status.ServicePAC) bool {
 func refViewOf(r checkResult) menuView {
 	var v menuView
 	directBlocked := r.V4Blocked && r.V6Blocked
-	v.Title = word(r.TunnelOK && directBlocked, titleOK, titleNo)
+	v.Title = ""
+	switch {
+	case r.TunnelOK && directBlocked:
+		v.Icon = ui.IconTGreen
+		v.Tooltip = "T — Туннель работает"
+	case r.TunnelOK || r.InternetOK:
+		v.Icon = ui.IconTYellow
+		v.Tooltip = "T — Туннель не работает"
+	default:
+		v.Icon = ui.IconTGray
+		v.Tooltip = "T — Нет интернета"
+	}
 
 	v.Lines[lineTunnel] = "Туннель: " + word(r.TunnelOK, "подключён", "нет")
 	if r.ExitIP != "" {
@@ -396,7 +403,7 @@ func refViewOf(r checkResult) menuView {
 }
 
 func TestViewParity(t *testing.T) {
-	const nBools = 11
+	const nBools = 12
 	n := 0
 	for mask := 0; mask < 1<<nBools; mask++ {
 		bit := func(i int) bool { return mask&(1<<i) != 0 }
@@ -409,6 +416,7 @@ func TestViewParity(t *testing.T) {
 					Server:            serverPeer{Found: bit(7), Online: bit(8)},
 					Seeded:            bit(9),
 					ProtectionMissing: bit(10),
+					InternetOK:        bit(11),
 				}
 				// bits 3 and 4: services present; all of them ours.
 				if bit(3) {
@@ -431,6 +439,9 @@ func TestMenuSpecs(t *testing.T) {
 	nop := func() {}
 	var toggled []int
 	cs := clientSpec(rules.AppDefault, func(i int) { toggled = append(toggled, i) }, nop, nop, nop, nop, nop, nop)
+	if cs.Title != "" || cs.Icon != ui.IconTYellow || cs.Tooltip != "T" {
+		t.Errorf("client spec header = (%q, icon=%v, tip=%q), want (\"\", IconTYellow, \"T\")", cs.Title, cs.Icon, cs.Tooltip)
+	}
 	if cs.TogglesHeader != "Через туннель:" {
 		t.Errorf("TogglesHeader = %q, want %q", cs.TogglesHeader, "Через туннель:")
 	}
@@ -538,6 +549,7 @@ type fakeHandle struct {
 	mu       sync.Mutex
 	icon     ui.Icon
 	title    string
+	tooltip  string
 	lines    map[int]string
 	login    string
 	subMenus map[int]ui.SubMenuView
@@ -557,6 +569,7 @@ func newFakeHandle() *fakeHandle {
 
 func (f *fakeHandle) SetIcon(icon ui.Icon)     { f.mu.Lock(); f.icon = icon; f.mu.Unlock() }
 func (f *fakeHandle) SetTitle(text string)     { f.mu.Lock(); f.title = text; f.mu.Unlock() }
+func (f *fakeHandle) SetTooltip(text string)   { f.mu.Lock(); f.tooltip = text; f.mu.Unlock() }
 func (f *fakeHandle) SetLine(i int, text string) {
 	f.mu.Lock()
 	f.lines[i] = text
