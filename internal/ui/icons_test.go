@@ -67,6 +67,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 		Actions: []Action{
 			{Title: "a0"},
 		},
+		Footer: "Ternara lab · v0.7.1",
 	}, func(string, ...any) {})
 
 	var wg sync.WaitGroup
@@ -98,4 +99,9 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 	if v, ok := Prompt("t", "m", "d"); ok || v != "" {
 		t.Fatalf("Prompt under go test = %q, %v", v, ok)
 	}
+}
+
+func TestStyleFooterItemSmallSafe(t *testing.T) {
+	styleFooterItemSmall("")
+	styleFooterItemSmall("Ternara lab · v0.7.1")
 }

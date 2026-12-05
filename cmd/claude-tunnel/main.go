@@ -39,7 +39,7 @@ import (
 
 // Set by scripts/build.sh through -ldflags -X.
 var (
-	version   = "0.7.0"
+	version   = "0.7.1"
 	buildDate = "dev"
 )
 

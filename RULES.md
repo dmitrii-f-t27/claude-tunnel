@@ -27,7 +27,7 @@
 ### Решения на t27, ввод-вывод в Go
 - Вся логика решений живёт в `specs/*.t27` (строго ASCII) → компилируется через `scripts/gen-rules.sh` в `internal/rules/*.h` и `internal/rules/SPECS.sha256`.
 - `TestManifest` и `TestSpecSelfTests` (в `internal/rules/rules_test.go`) проверяют соответствие хэшей в `SPECS.sha256` и прогоняют встроенные C-тесты каждой спеки через `cc`.
-- `internal/rules/rules.go` — **единственный** пакет с cgo; руками файлы `internal/rules/*.h` и `internal/rules/SPECS.sha256` не править.
+- `internal/rules/rules.go` — **единственный** пакет с cgo для t27-правил (в `internal/ui/footer_darwin.go` cgo/AppKit используется только для стилизации шрифта футера меню); руками файлы `internal/rules/*.h` и `internal/rules/SPECS.sha256` не править.
 
 ### Fail-closed дизайн клиента и выбор приложений
 - `pf`-якорь (`com.apple/claude-tunnel`) блокирует прямой исходящий трафик к диапазонам Anthropic: IPv4 `160.79.104.0/23` и IPv6 `2607:6bc0::/48`.
@@ -51,6 +51,7 @@
 - `fyne.io/systray` (`v1.12.2`, `systray_darwin.go`) паникует при `SetIcon(nil)` или `SetIcon([]byte{})` из-за обращения к `&iconBytes[0]` — для снятия иконки трея передавать `[]byte{0}`.
 - **Порядок создания подменю в `fyne.io/systray`**: `p.AddSubMenuItem(...)` **обязательно** вызывать **до** `p.AddSeparator()` (`systray_darwin.m`: `AddSeparator` обращается к `parentItem.submenu`, который остаётся `nil` до добавления первого дочернего пункта). Предвыделенные слоты прячутся через `Hide()` и обновляются только при изменении текста/состояния.
 - **Текстовый ввод (`ui.Prompt`)**: вызывать чистый `/usr/bin/osascript -e 'text returned of (display dialog ...)'` без `System Events` (чтобы не требовать прав Accessibility) и безопасно экранировать `\`, `"`, `\r`, `\n`.
+- **Мелкий футер меню (`internal/ui/footer_darwin.go`)**: стилизация `11pt` (`[NSFont smallSystemFontSize]`) делается через KVC `[delegate valueForKey:@"menu"]` в `@try/@catch` и `dispatch_async(dispatch_get_main_queue(), ...)` (никогда не `dispatch_sync`, чтобы не блокироваться без `CFRunLoop` в `go test`).
 - Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
@@ -83,10 +84,10 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.7.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.7.1 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.1.dmg
 ```
 
 ---

@@ -58,7 +58,7 @@ type SubMenuView struct {
 
 // Spec describes a menu: a title, status lines (not clickable), a hidden
 // login item, optional pre-allocated submenus + overflow line, optional
-// checkable toggles, then the actions.
+// checkable toggles, the actions, and an optional disabled small-font footer.
 type Spec struct {
 	Title            string
 	Lines            []string
@@ -67,6 +67,7 @@ type Spec struct {
 	TogglesHeader    string
 	Toggles          []Toggle
 	Actions          []Action
+	Footer           string
 }
 
 // Icon is the menu-bar icon shown next to the title.
@@ -409,6 +410,12 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 					fn()
 				}
 			}()
+		}
+		if spec.Footer != "" {
+			systray.AddSeparator()
+			ft := systray.AddMenuItem(spec.Footer, "")
+			ft.Disable()
+			styleFooterItemSmall(spec.Footer)
 		}
 		if ready != nil {
 			ready(t)

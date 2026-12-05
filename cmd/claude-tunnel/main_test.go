@@ -460,6 +460,10 @@ func TestMenuSpecs(t *testing.T) {
 	if !cs.Actions[actInstall].Hidden || len(cs.Lines) != numLines || cs.Lines[lineAlert] != "" {
 		t.Error("client spec: install must start hidden; alert line empty")
 	}
+	wantFooter := "Ternara lab · v" + version
+	if cs.Footer != wantFooter {
+		t.Errorf("client spec Footer = %q, want %q", cs.Footer, wantFooter)
+	}
 
 	ss := serverSpec(func(int, int) {}, nop, nop, nop, nop)
 	wantSrv := map[int]string{
@@ -491,6 +495,9 @@ func TestMenuSpecs(t *testing.T) {
 		if strings.Contains(l, "Выйти") || strings.Contains(l, "СЕРВЕР.txt") {
 			t.Errorf("server menu has %q", l)
 		}
+	}
+	if ss.Footer != wantFooter {
+		t.Errorf("server spec Footer = %q, want %q", ss.Footer, wantFooter)
 	}
 }
 

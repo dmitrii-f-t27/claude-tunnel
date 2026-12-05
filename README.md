@@ -50,7 +50,8 @@ The decisions of the app are written in t27 specs in `specs/`:
 `internal/rules/<spec>.h` and `internal/rules/SPECS.sha256`, and runs every spec's own
 tests. The generated C is committed, so building needs only Go and a C compiler; package
 `internal/rules` includes the headers through cgo and is the only package that uses C for
-the rules. `specs/T27C_PIN` names the `t27c` the C was generated with.
+the rules (while `internal/ui/footer_darwin.go` uses AppKit/cgo solely for small-font menu
+footer styling). `specs/T27C_PIN` names the `t27c` the C was generated with.
 
 What stays in Go:
 
@@ -87,7 +88,7 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.7.0 bash scripts/build.sh
+VERSION=0.7.1 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 ```
 
@@ -96,9 +97,9 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.7.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.7.1 bash scripts/build.sh
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.1.dmg
 ```
 
 The client is universal (arm64 and x86_64), the server arm64; both are signed ad hoc.

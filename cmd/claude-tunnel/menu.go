@@ -228,6 +228,8 @@ func viewOf(r checkResult) menuView {
 	return v
 }
 
+func menuFooter() string { return "Ternara lab · v" + version }
+
 // clientSpec is the client menu. Order must match the act* and tog* constants.
 func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyReport, install, undo, quit func()) ui.Spec {
 	toggles := make([]ui.Toggle, len(clientToggles))
@@ -264,6 +266,7 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyRepo
 			{Title: "Выключить", Fn: undo},
 			{Title: "Выход", Fn: quit},
 		},
+		Footer: menuFooter(),
 	}
 }
 
@@ -315,6 +318,7 @@ func serverSpec(subAction func(slot, act int), unblockAll, disable, enable, quit
 			{Title: "Включить", Fn: enable, Hidden: true},
 			{Title: "Выход", Fn: quit},
 		},
+		Footer: menuFooter(),
 	}
 }
 
