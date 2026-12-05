@@ -2,7 +2,9 @@
 package config
 
 import (
+	"os"
 	"path/filepath"
+	"runtime"
 
 	"claude-tunnel/internal/rules"
 )
@@ -65,16 +67,34 @@ func ClaudeDomains() []string {
 
 // ClientStateDir is the client tsnet state directory under home.
 func ClientStateDir(home string) string {
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "ClaudeTunnel")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "ClaudeTunnel")
+	}
 	return filepath.Join(home, "Library", "Application Support", "ClaudeTunnel")
 }
 
 // ServerStateDir is the server tsnet state directory under home.
 func ServerStateDir(home string) string {
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "ClaudeTunnelServer")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "ClaudeTunnelServer")
+	}
 	return filepath.Join(home, "Library", "Application Support", "ClaudeTunnelServer")
 }
 
 // LogDir is the log directory under home.
 func LogDir(home string) string {
+	if runtime.GOOS == "windows" {
+		if local := os.Getenv("LOCALAPPDATA"); local != "" {
+			return filepath.Join(local, "ClaudeTunnel", "Logs")
+		}
+		return filepath.Join(home, "AppData", "Local", "ClaudeTunnel", "Logs")
+	}
 	return filepath.Join(home, "Library", "Logs", "ClaudeTunnel")
 }
 

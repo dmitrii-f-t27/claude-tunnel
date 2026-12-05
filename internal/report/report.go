@@ -100,7 +100,11 @@ func Build(in Input) string {
 
 	line("Claude Tunnel — отчёт")
 	line("Время: %s", timeText(in.Time))
-	line("Версия: %s, сборка %s, %s, macOS %s", orDash(in.Version), orDash(in.BuildDate), orDash(in.GOARCH), orDash(in.MacOS))
+	osLine := "macOS " + orDash(in.MacOS)
+	if strings.HasPrefix(in.MacOS, "Windows ") {
+		osLine = in.MacOS
+	}
+	line("Версия: %s, сборка %s, %s, %s", orDash(in.Version), orDash(in.BuildDate), orDash(in.GOARCH), osLine)
 	line("Запуск из временной папки (App Translocation): %s", yesNo(in.Translocated))
 	line("Сборка с ключом: %s", yesNo(in.Seeded))
 	line("Tailscale: %s, адрес %s", orDash(in.TSState), orDash(in.TailnetIP))

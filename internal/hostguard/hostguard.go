@@ -9,7 +9,6 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"os/exec"
 	"regexp"
 	"strings"
 )
@@ -47,11 +46,6 @@ func ID(run func() ([]byte, error)) (string, error) {
 	}
 	sum := sha256.Sum256([]byte("claude-tunnel:" + uuid))
 	return hex.EncodeToString(sum[:]), nil
-}
-
-// RunIoreg runs the real read-only ioreg command.
-func RunIoreg() ([]byte, error) {
-	return exec.Command(IoregArgs[0], IoregArgs[1:]...).Output()
 }
 
 // Forbidden reports whether id is listed in list: one ID per line; blank

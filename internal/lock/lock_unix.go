@@ -1,3 +1,5 @@
+//go:build !windows
+
 // Package lock gives one running instance per state dir: an exclusive
 // flock on a lock file inside the dir. The kernel drops the lock when the
 // process exits, also after a crash.

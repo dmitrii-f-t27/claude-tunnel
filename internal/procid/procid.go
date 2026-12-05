@@ -4,12 +4,9 @@
 package procid
 
 import (
-	"context"
 	"net"
 	"net/netip"
 	"os"
-	"os/exec"
-	"path/filepath"
 	"strconv"
 	"strings"
 	"sync"
@@ -22,7 +19,6 @@ const (
 	portCacheTTL       = 250 * time.Millisecond
 	pidCacheTTL        = 30 * time.Second
 	maxPIDCacheEntries = 256
-	cmdTimeout         = 2 * time.Second
 )
 
 // NetstatPeer identifies the client process owning one local TCP socket.
@@ -159,44 +155,100 @@ func parseProcessPID(tail string) (NetstatPeer, bool) {
 	return NetstatPeer{}, false
 }
 
+func indexExeToken(lower string) int {
+	for i := 0; i+4 <= len(lower); {
+		rel := strings.Index(lower[i:], ".exe")
+		if rel < 0 {
+			return -1
+		}
+		idx := i + rel
+		if idx+4 == len(lower) || lower[idx+4] == ' ' || lower[idx+4] == '\t' {
+			return idx
+		}
+		i = idx + 4
+	}
+	return -1
+}
+
+func baseNameCrossPlatform(p string) string {
+	p = strings.TrimSpace(p)
+	if p == "" {
+		return ""
+	}
+	if idx := strings.LastIndexAny(p, `/\`); idx >= 0 {
+		return p[idx+1:]
+	}
+	return p
+}
+
 func extractBaseExe(procName, cmdline string) string {
 	s := strings.TrimSpace(cmdline)
 	if s == "" {
-		return filepath.Base(strings.TrimSpace(procName))
+		return baseNameCrossPlatform(procName)
+	}
+	if strings.HasPrefix(s, `"`) {
+		s = s[1:]
+		if end := strings.IndexByte(s, '"'); end >= 0 {
+			s = s[:end]
+		}
+		return baseNameCrossPlatform(s)
+	}
+	lower := strings.ToLower(s)
+	if exeIdx := indexExeToken(lower); exeIdx >= 0 {
+		s = s[:exeIdx+4]
+		return baseNameCrossPlatform(s)
 	}
 	if i := strings.IndexAny(s, " \t"); i >= 0 {
 		s = s[:i]
 	}
-	return filepath.Base(s)
+	return baseNameCrossPlatform(s)
 }
 
-// ClassifyProcess maps a netstat process name and ps command line to a
-// rules.Proc* constant. cmdline is inspected in memory only and never logged.
+// ClassifyProcess maps a netstat/socket process name and command line / exe
+// path to a rules.Proc* constant. cmdline is inspected in memory only and
+// never logged.
 func ClassifyProcess(procName, cmdline string) uint32 {
-	if strings.Contains(cmdline, "/Google Chrome.app/") || procName == "Google Chrome" {
+	cmdLower := strings.ToLower(strings.ReplaceAll(cmdline, `\`, `/`))
+	procLower := strings.ToLower(strings.TrimSuffix(baseNameCrossPlatform(procName), ".exe"))
+	base := strings.ToLower(strings.TrimSuffix(extractBaseExe(procName, cmdline), ".exe"))
+
+	// Recognize our own binary names as ProcSelf (and never as Claude Desktop).
+	if base == "ternaratunnel" || base == "claude tunnel" || base == "claude-tunnel" ||
+		procLower == "ternaratunnel" || procLower == "claude tunnel" || procLower == "claude-tunnel" {
+		return rules.ProcSelf
+	}
+	if strings.Contains(cmdLower, "/google chrome.app/") || procName == "Google Chrome" ||
+		strings.Contains(cmdLower, "/google/chrome/") || base == "chrome" {
 		return rules.ProcChrome
 	}
-	base := extractBaseExe(procName, cmdline)
-	if strings.Contains(cmdline, "/Antigravity.app/") || base == "agy" {
+	if strings.Contains(cmdLower, "/antigravity.app/") || strings.Contains(cmdLower, "/antigravity/") ||
+		base == "agy" || base == "antigravity" {
 		return rules.ProcAntigravity
 	}
-	if strings.Contains(cmdline, "/Claude.app/") || base == "claude" {
+	if strings.Contains(cmdLower, "/claude.app/") || base == "claude" {
 		return rules.ProcClaude
 	}
-	if strings.Contains(cmdline, "/Codex.app/") || base == "codex" {
+	if strings.Contains(cmdLower, "/codex.app/") || base == "codex" {
 		return rules.ProcCodex
 	}
-	if strings.Contains(cmdline, "/ChatGPT.app/") {
+	if strings.Contains(cmdLower, "/chatgpt.app/") || base == "chatgpt" {
 		return rules.ProcChatGPT
 	}
-	if strings.Contains(cmdline, "/Gemini.app/") || base == "gemini" {
+	if strings.Contains(cmdLower, "/gemini.app/") || base == "gemini" {
 		return rules.ProcGemini
 	}
-	if (base == "node" || base == "bun") &&
-		(strings.Contains(cmdline, "gemini-cli") ||
-			strings.Contains(cmdline, "@google/gemini") ||
-			strings.Contains(cmdline, "/bin/gemini")) {
-		return rules.ProcGemini
+	if base == "node" || base == "bun" {
+		if strings.Contains(cmdLower, "@anthropic-ai/claude-code") {
+			return rules.ProcClaude
+		}
+		if strings.Contains(cmdLower, "@openai/codex") {
+			return rules.ProcCodex
+		}
+		if strings.Contains(cmdLower, "gemini-cli") ||
+			strings.Contains(cmdLower, "@google/gemini") ||
+			strings.Contains(cmdLower, "/bin/gemini") {
+			return rules.ProcGemini
+		}
 	}
 	return rules.ProcOther
 }
@@ -216,13 +268,14 @@ type netstatCall struct {
 }
 
 // Resolver maps localhost TCP client addresses to rules.Proc* constants using
-// cached netstat socket snapshots and ps command-line classification.
+// cached socket snapshots and command-line / executable classification.
 type Resolver struct {
-	proxyPort  uint16
-	runNetstat func() (string, error)
-	runPS      func(pid int) (string, error)
-	selfPID    int
-	now        func() time.Time
+	proxyPort   uint16
+	runNetstat  func() (string, error)
+	lookupTable func(proxyPort uint16) (map[uint16]NetstatPeer, error)
+	runPS       func(pid int) (string, error)
+	selfPID     int
+	now         func() time.Time
 
 	mu        sync.Mutex
 	portMap   map[uint16]NetstatPeer
@@ -233,28 +286,14 @@ type Resolver struct {
 
 // NewResolver returns a Resolver for connections targeting proxyPort.
 func NewResolver(proxyPort uint16) *Resolver {
-	return &Resolver{
-		proxyPort:  proxyPort,
-		runNetstat: execNetstat,
-		runPS:      execPS,
-		selfPID:    os.Getpid(),
-		now:        time.Now,
-		pidCache:   make(map[pidKey]pidEntry),
+	r := &Resolver{
+		proxyPort: proxyPort,
+		selfPID:   os.Getpid(),
+		now:       time.Now,
+		pidCache:  make(map[pidKey]pidEntry),
 	}
-}
-
-func execNetstat() (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/usr/sbin/netstat", "-anv", "-p", "tcp").Output()
-	return string(out), err
-}
-
-func execPS(pid int) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), cmdTimeout)
-	defer cancel()
-	out, err := exec.CommandContext(ctx, "/bin/ps", "-p", strconv.Itoa(pid), "-o", "args=").Output()
-	return strings.TrimSpace(string(out)), err
+	newPlatformResolverDefaults(r)
+	return r
 }
 
 func sourcePort(addr net.Addr) (uint16, bool) {
@@ -302,10 +341,22 @@ func (r *Resolver) lookupPeer(srcPort uint16) (NetstatPeer, bool) {
 	r.inflight = call
 	r.mu.Unlock()
 
-	out, err := r.runNetstat()
 	var parsed map[uint16]NetstatPeer
-	if err == nil {
-		parsed = ParseNetstatTCP(out, r.proxyPort)
+	var err error
+	if r.runNetstat != nil {
+		var out string
+		out, err = r.runNetstat()
+		if err == nil {
+			parsed = ParseNetstatTCP(out, r.proxyPort)
+		}
+	} else if r.lookupTable != nil {
+		parsed, err = r.lookupTable(r.proxyPort)
+	} else {
+		r.mu.Lock()
+		r.inflight = nil
+		r.mu.Unlock()
+		close(call.done)
+		return NetstatPeer{}, false
 	}
 
 	r.mu.Lock()

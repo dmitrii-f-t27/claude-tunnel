@@ -1,3 +1,5 @@
+//go:build cgo
+
 // Package rules holds the decisions of Claude Tunnel, written in t27.
 //
 // The decisions live in specs/*.t27. scripts/gen-rules.sh compiles each

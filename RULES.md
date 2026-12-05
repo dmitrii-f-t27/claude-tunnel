@@ -27,7 +27,8 @@
 ### Решения на t27, ввод-вывод в Go
 - Вся логика решений живёт в `specs/*.t27` (строго ASCII) → компилируется через `scripts/gen-rules.sh` в `internal/rules/*.h` и `internal/rules/SPECS.sha256`.
 - `TestManifest` и `TestSpecSelfTests` (в `internal/rules/rules_test.go`) проверяют соответствие хэшей в `SPECS.sha256` и прогоняют встроенные C-тесты каждой спеки через `cc`.
-- `internal/rules/rules.go` — **единственный** пакет с cgo для t27-правил (в `internal/ui/footer_darwin.go` cgo/AppKit используется только для стилизации шрифта футера меню); руками файлы `internal/rules/*.h` и `internal/rules/SPECS.sha256` не править.
+- `internal/rules/rules.go` (`//go:build cgo`) — **единственный** пакет с cgo для t27-правил (в `internal/ui/footer_darwin.go` cgo/AppKit используется только для стилизации шрифта футера меню); руками файлы `internal/rules/*.h` и `internal/rules/SPECS.sha256` не править.
+- Для `!cgo`-сборок (в т.ч. нативного Windows-клиента с `CGO_ENABLED=0`) `internal/rules/pure.go` и `internal/rules/rules_nocgo.go` зеркалят каждую спеку 1:1; `internal/rules/parity_test.go` исчерпывающе сверяет чистое Go-зеркало с C-кодом на каждом `go test`. При изменении любой спеки в `specs/*.t27` обязательно обновлять `pure.go` синхронно с регенерацией заголовков.
 
 ### Fail-closed дизайн клиента и выбор приложений
 - `pf`-якорь (`com.apple/claude-tunnel`) блокирует прямой исходящий трафик к диапазонам Anthropic: IPv4 `160.79.104.0/23` и IPv6 `2607:6bc0::/48`.
@@ -55,6 +56,12 @@
 - Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
+### Нативный Windows 10/11 x64 клиент (`CGO_ENABLED=0`)
+- Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): оранжевая (`#FF9F0A`, `IconCheckTemplate` / старт), зелёная (`#28CD41`, `IconCheckGreen`), серая (`#8E8E93`, `IconNone`). `SetTitle` обновляет tooltip трея (`Claude Tunnel — ...`).
+- Системная настройка (`internal/sysconf/apply_windows.go`, `internal/status/pac_windows.go`): PAC (`HKCU\...\Internet Settings\AutoConfigURL`) обновляется с вызовом WinINet `InternetSetOptionW` (`39`/`37`), автозапуск пишется в `HKCU\...\Run`, а правила Защитника Windows (`Claude Tunnel Block Direct IPv4` / `IPv6` на `160.79.104.0/23` и `2607:6bc0::/48`) ставятся/снимаются единым UAC-запросом через `ShellExecuteExW` (`runas`, `cmd.exe /d /c ...`, скрытое окно); проверка `FirewallRulesExist` выполняется через `netsh advfirewall firewall show rule` без прав администратора.
+- Идентификация локальных процессов (`internal/procid/procid_windows.go`): чтение IPv4/IPv6-таблиц через `GetExtendedTcpTable` и пути `.exe` через `QueryFullProcessImageNameW` (для `node.exe`/`bun.exe` — командная строка через `NtQueryInformationProcess` `ProcessCommandLineInformation = 60` с проверкой границ буфера), учёт путей с пробелами без кавычек и распознавание `TernaraTunnel.exe` / `Claude Tunnel.exe` как `CL_PROC_SELF`.
+- Буфер обмена (`pbcopy` в `cmd/claude-tunnel/platform_windows.go`): UTF-16 `CF_UNICODETEXT` с `CRLF` через `RtlMoveMemory` (без `clip.exe`, чтобы не портить кириллицу в отчётах).
+
 ### Публичный экспорт и гигиена секретов
 - `build/seed/` (`tailscaled.state`, `forbidden-hosts`, `server-addr`) и seeded-сборки содержат учётные данные: их **нельзя** коммитить в git и **нельзя** включать в `.dmg` (`scripts/make-dmg.sh` проверяет отсутствие этих файлов).
 - `scripts/export-public.sh` копирует все отслеживаемые/неигнорируемые файлы репозитория (включая `RULES.md`), кроме `docs/*` (кроме `docs/THIRD-PARTY.md`) и самого `scripts/export-public.sh`.
@@ -71,6 +78,8 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check
 go vet ./...
 go test -p 1 -count=1 -race ./...
 go build -p 1 ./...
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -p 1 -ldflags "-H=windowsgui" ./...
 bash scripts/scrub-check.sh --self-test
 bash scripts/export-public.sh --check
 ```
@@ -84,10 +93,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.7.1 bash scripts/build.sh
+NO_SEED=1 VERSION=0.8.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.1.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.8.0.dmg
+NO_SEED=1 VERSION=0.8.0 bash scripts/build-windows.sh
 ```
 
 ---

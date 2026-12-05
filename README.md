@@ -1,17 +1,19 @@
 # Claude Tunnel
 
 Claude Tunnel sends Claude traffic of a laptop through a Mac at home, over a private
-[Tailscale](https://tailscale.com) network, so Claude sees the home connection. It is two
-macOS menu-bar programs built from one Go binary:
+[Tailscale](https://tailscale.com) network, so Claude sees the home connection. It builds
+from one Go codebase into a macOS server (`Claude Tunnel Server.app`), a macOS menu-bar
+client (`Claude Tunnel.app`), and a native Windows 10/11 x64 tray client (`TernaraTunnel.exe`,
+archived as `TernaraTunnel-Windows-x64.zip`):
 
 - **Claude Tunnel Server** runs on the home Mac under launchd. It joins the tailnet as the
   node `claude-tunnel-server` (Tailscale is embedded through `tsnet`) and runs an HTTP
   CONNECT proxy on tailnet port 8443. The proxy accepts only CONNECT to port 443 and dials
   only public addresses (never loopback, private, link-local, CGNAT or multicast), by IP,
   never by name, so a peer cannot reach the LAN behind it.
-- **Claude Tunnel** (the client) runs on the laptop. It joins the tailnet as
-  `claude-tunnel-client`, forwards `127.0.0.1:17890` to the server, serves a PAC file on
-  `127.0.0.1:17891`, and sets the system up once (with an administrator password).
+- **Claude Tunnel** (the client) runs on macOS or Windows 10/11 x64. It joins the tailnet
+  as `claude-tunnel-client`, forwards `127.0.0.1:17890` to the server, serves a PAC file on
+  `127.0.0.1:17891`, and sets the system up once (macOS admin prompt or one Windows UAC prompt).
 
 ## Fail-closed design
 
@@ -24,8 +26,10 @@ macOS menu-bar programs built from one Go binary:
   Other public HTTPS/WSS hosts get `PROXY 127.0.0.1:17890; DIRECT`, and the local forwarder
   decides per connection whether to send traffic through the tunnel (strictly fail-closed) or
   dial directly (validating targets against private/SSRF ranges).
-- A pf anchor, loaded at boot by a LaunchDaemon, blocks direct connections to the Anthropic
-  address ranges.
+- On macOS, a pf anchor loaded at boot by a LaunchDaemon blocks direct connections to the
+  Anthropic address ranges. On Windows, two outbound Windows Defender Firewall rules
+  (`Claude Tunnel Block Direct IPv4` / `IPv6`) block direct traffic to those same ranges,
+  and WinINet `AutoConfigURL` points browsers at `http://127.0.0.1:17891/proxy.pac`.
 - The client refuses to change the system on the server Mac, and a client bundle that
   carries a host-guard list refuses to start on the Macs named in it.
 - The menu title is `Claude: OK` only when the tunnel works and a direct connection to
@@ -48,16 +52,17 @@ The decisions of the app are written in t27 specs in `specs/`:
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
 `internal/rules/<spec>.h` and `internal/rules/SPECS.sha256`, and runs every spec's own
-tests. The generated C is committed, so building needs only Go and a C compiler; package
-`internal/rules` includes the headers through cgo and is the only package that uses C for
-the rules (while `internal/ui/footer_darwin.go` uses AppKit/cgo solely for small-font menu
-footer styling). `specs/T27C_PIN` names the `t27c` the C was generated with.
+tests. The generated C is committed, so macOS builds verify C headers directly through cgo;
+for `!cgo` cross-builds (such as the standalone Windows `CGO_ENABLED=0` client),
+`internal/rules/pure.go` and `rules_nocgo.go` mirror every spec verbatim and
+`parity_test.go` exhaustively proves 1:1 parity against C. `specs/T27C_PIN` names the `t27c`
+the C was generated with.
 
 What stays in Go:
 
 - I/O and its ordering: tsnet, sockets, HTTP, the accept-retry backoff.
-- Text parsing and building: `networksetup`, `ioreg`, `netstat`/`ps` localhost socket process identification, plists, shell scripts, the report and its redaction, JSON settings, TOML/dotenv per-app configuration, persistent `apps.json` bitmask state, persistent `clients.json` per-client ACL/labels (`internal/clientacl`), async GeoIP & DERP fallback (`internal/geoip`), and `osascript` input prompt (`internal/ui`).
-- Peer lookup (`findServer`, `defaultServerPeer`) and the launchctl calls of the hand-over.
+- Platform I/O & UI: `networksetup`, `ioreg`, `netstat`/`ps` (macOS) vs WinINet registry + `InternetSetOptionW`, `MachineGuid`, `GetExtendedTcpTable`/`QueryFullProcessImageNameW`/`NtQueryInformationProcess`, `netsh advfirewall` via `ShellExecuteExW`, HKCU `Run` autostart, 32-bit DIB `.ico` tray icons, `MessageBoxW`, and UTF-16 `CF_UNICODETEXT` clipboard (`RtlMoveMemory`) (Windows).
+- Peer lookup (`findServer`, `defaultServerPeer`), launchctl hand-over on macOS, plists/shell scripts, report formatting & redaction, JSON/TOML/dotenv app configs (`apps.json`), per-client ACL/labels (`clients.json`, `internal/clientacl`), async GeoIP & DERP fallback (`internal/geoip`), and `osascript` input prompt (`internal/ui`).
 - The Russian texts of the menus and dialogs.
 - The PAC JavaScript text, with its host rule, built from the t27 domain list.
 - The address strings with the port numbers (`internal/config`): the program listens and
@@ -88,8 +93,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.7.1 bash scripts/build.sh
+VERSION=0.8.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
+NO_SEED=1 VERSION=0.8.0 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/Claude-Tunnel-<version>.dmg`) comes only from an
@@ -97,9 +103,17 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.7.1 bash scripts/build.sh
+NO_SEED=1 VERSION=0.8.0 bash scripts/build.sh
+bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.1.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.8.0.dmg
+```
+
+Cross-compile check for Windows (no CGO required):
+
+```
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go vet ./...
+GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -p 1 -ldflags "-H=windowsgui" ./...
 ```
 
 The client is universal (arm64 and x86_64), the server arm64; both are signed ad hoc.
@@ -139,7 +153,7 @@ Claude Tunnel пускает трафик Claude с ноутбука через 
 Две программы: сервер на домашнем Mac и клиент на ноутбуке. Без туннеля Claude не работает:
 PAC-файл не даёт Claude прямого пути, а pf закрывает прямой доступ к адресам Anthropic.
 Решения программы написаны на t27 (`specs/`), Go отвечает за ввод-вывод и тексты.
-Как установить клиент — `packaging/INSTALL-ru.txt`, как работает сервер — `packaging/SERVER-ru.txt`.
+Как установить macOS-клиент — `packaging/INSTALL-ru.txt`, Windows-клиент — `packaging/INSTALL-windows-ru.txt`, как работает сервер — `packaging/SERVER-ru.txt`.
 Обе программы есть и в одном образе `.dmg` без ключей: каждая входит в Tailscale из своего меню (`packaging/DMG-ru.txt`).
 Сборка клиента с ключом узла — это пароль: никогда её не публикуйте.
 

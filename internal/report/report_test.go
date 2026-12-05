@@ -179,3 +179,16 @@ func TestSaveAndTail(t *testing.T) {
 		t.Fatal("missing log gave lines")
 	}
 }
+
+func TestFormatWindowsVersion(t *testing.T) {
+	in := goodInput()
+	in.MacOS = "Windows 10.0.22631"
+	got := Build(in)
+	wantLine := "Версия: 0.2.0, сборка 2026-11-17T20:00Z, amd64, Windows 10.0.22631"
+	if !strings.Contains(got, wantLine) {
+		t.Fatalf("missing Windows line %q in:\n%s", wantLine, got)
+	}
+	if strings.Contains(got, "macOS Windows") {
+		t.Fatalf("unexpected macOS prefix in:\n%s", got)
+	}
+}

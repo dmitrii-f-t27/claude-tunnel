@@ -2,6 +2,7 @@ package ui
 
 import (
 	"bytes"
+	"encoding/binary"
 	"image/color"
 	"image/png"
 	"sync"
@@ -67,7 +68,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 		Actions: []Action{
 			{Title: "a0"},
 		},
-		Footer: "Ternara lab · v0.7.1",
+		Footer: "Ternara lab · v0.8.0",
 	}, func(string, ...any) {})
 
 	var wg sync.WaitGroup
@@ -103,5 +104,81 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 
 func TestStyleFooterItemSmallSafe(t *testing.T) {
 	styleFooterItemSmall("")
-	styleFooterItemSmall("Ternara lab · v0.7.1")
+	styleFooterItemSmall("Ternara lab · v0.8.0")
+}
+
+func TestEncodeICO(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		data []byte
+		r, g uint8
+	}{
+		{"green", checkGreenIconICO(), 40, 205},
+		{"amber", checkAmberIconICO(), 255, 159},
+		{"gray", checkGrayIconICO(), 142, 142},
+	} {
+		// 6 ICONDIR + 16 ICONDIRENTRY + 40 BITMAPINFOHEADER + 32*32*4 XOR + 32*4 AND
+		const wantLen = 6 + 16 + 40 + 4096 + 128
+		if len(tc.data) != wantLen {
+			t.Fatalf("%s: len = %d, want %d", tc.name, len(tc.data), wantLen)
+		}
+		if idType := binary.LittleEndian.Uint16(tc.data[2:4]); idType != 1 {
+			t.Fatalf("%s: ICONDIR type = %d, want 1", tc.name, idType)
+		}
+		if idCount := binary.LittleEndian.Uint16(tc.data[4:6]); idCount != 1 {
+			t.Fatalf("%s: ICONDIR count = %d, want 1", tc.name, idCount)
+		}
+		if tc.data[6] != 32 || tc.data[7] != 32 {
+			t.Fatalf("%s: entry dims = %dx%d, want 32x32", tc.name, tc.data[6], tc.data[7])
+		}
+		if bpp := binary.LittleEndian.Uint16(tc.data[12:14]); bpp != 32 {
+			t.Fatalf("%s: entry bpp = %d, want 32", tc.name, bpp)
+		}
+		if res := binary.LittleEndian.Uint32(tc.data[14:18]); res != wantLen-22 {
+			t.Fatalf("%s: dwBytesInRes = %d, want %d", tc.name, res, wantLen-22)
+		}
+		if off := binary.LittleEndian.Uint32(tc.data[18:22]); off != 22 {
+			t.Fatalf("%s: dwImageOffset = %d, want 22", tc.name, off)
+		}
+		if biSize := binary.LittleEndian.Uint32(tc.data[22:26]); biSize != 40 {
+			t.Fatalf("%s: biSize = %d, want 40", tc.name, biSize)
+		}
+		if biW := int32(binary.LittleEndian.Uint32(tc.data[26:30])); biW != 32 {
+			t.Fatalf("%s: biWidth = %d, want 32", tc.name, biW)
+		}
+		if biH := int32(binary.LittleEndian.Uint32(tc.data[30:34])); biH != 64 {
+			t.Fatalf("%s: biHeight = %d, want 64", tc.name, biH)
+		}
+		if biBPP := binary.LittleEndian.Uint16(tc.data[36:38]); biBPP != 32 {
+			t.Fatalf("%s: biBitCount = %d, want 32", tc.name, biBPP)
+		}
+		// Check AND mask has both transparent (1) and opaque (0) pixels, and XOR has non-zero color pixels matching fg.
+		andMask := tc.data[62+4096:]
+		hasZeroBit, hasOneBit := false, false
+		for _, b := range andMask {
+			if b != 0 {
+				hasOneBit = true
+			}
+			if b != 0xff {
+				hasZeroBit = true
+			}
+		}
+		if !hasZeroBit || !hasOneBit {
+			t.Fatalf("%s: AND mask expected mixed opaque/transparent bits", tc.name)
+		}
+		xorPix := tc.data[62 : 62+4096]
+		opaqueFG := 0
+		for i := 0; i < len(xorPix); i += 4 {
+			a := xorPix[i+3]
+			if a == 255 {
+				opaqueFG++
+				if xorPix[i+2] != tc.r || xorPix[i+1] != tc.g {
+					t.Fatalf("%s: opaque pixel RGB = (%d,%d), want (%d,%d)", tc.name, xorPix[i+2], xorPix[i+1], tc.r, tc.g)
+				}
+			}
+		}
+		if opaqueFG == 0 {
+			t.Fatalf("%s: expected opaque checkmark pixels", tc.name)
+		}
+	}
 }

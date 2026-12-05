@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"claude-tunnel/internal/appcfg"
+	"claude-tunnel/internal/config"
 )
 
 const goldenAnchor = `block return out quick inet from any to 160.79.104.0/23
@@ -675,5 +676,42 @@ func TestGoldenServerAgent(t *testing.T) {
 	}
 	if strings.Contains(goldenDaemon, "LimitLoadToSessionType") || strings.Contains(goldenDaemon, "ProcessType") {
 		t.Fatal("daemon plist must not include agent session keys")
+	}
+}
+
+func TestWindowsHelpers(t *testing.T) {
+	if got, want := formatWindowsRunValue(`C:\TernaraTunnel\TernaraTunnel.exe`), `"C:\TernaraTunnel\TernaraTunnel.exe"`; got != want {
+		t.Fatalf("formatWindowsRunValue = %q, want %q", got, want)
+	}
+	if strings.Contains(formatWindowsRunValue(`C:\TernaraTunnel\TernaraTunnel.exe`), `\\`) {
+		t.Fatal("formatWindowsRunValue must not escape backslashes")
+	}
+	if got := formatWindowsRunValue(`C:\Bad"Path\app.exe`); got != `"C:\BadPath\app.exe"` {
+		t.Fatalf("formatWindowsRunValue strip quotes = %q", got)
+	}
+
+	inst := windowsInstallFirewallCmd()
+	if strings.Contains(inst, "if errorlevel") {
+		t.Fatalf("install cmd must not use if errorlevel with & precedence trap: %s", inst)
+	}
+	if !strings.HasPrefix(inst, "/c netsh ") {
+		t.Fatalf("install cmd unexpected prefix: %s", inst)
+	}
+	for _, want := range []string{
+		`delete rule name="Claude Tunnel Block Direct IPv4"`,
+		`delete rule name="Claude Tunnel Block Direct IPv6"`,
+		`add rule name="Claude Tunnel Block Direct IPv4" dir=out action=block remoteip=` + config.BlockedV4 + ` profile=any enable=yes && netsh advfirewall firewall add rule name="Claude Tunnel Block Direct IPv6" dir=out action=block remoteip=` + config.BlockedV6 + ` profile=any enable=yes`,
+	} {
+		if !strings.Contains(inst, want) {
+			t.Fatalf("install cmd missing %q in:\n%s", want, inst)
+		}
+	}
+
+	uninst := windowsUninstallFirewallCmd()
+	if !strings.HasPrefix(uninst, "/c netsh ") ||
+		!strings.Contains(uninst, `delete rule name="Claude Tunnel Block Direct IPv4"`) ||
+		!strings.Contains(uninst, `delete rule name="Claude Tunnel Block Direct IPv6"`) ||
+		!strings.Contains(uninst, "exit /b 0") {
+		t.Fatalf("uninstall cmd unexpected: %s", uninst)
 	}
 }

@@ -29,12 +29,33 @@ func TestModeFromExe(t *testing.T) {
 		"/Applications/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server": "server",
 		"/Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel":               "client",
 		"/x/build/claude-tunnel":       "client",
-		"claude-tunnel-server":         "server",
-		"/x/claude-tunnel-server-copy": "client",
+		"claude-tunnel-server":                     "server",
+		"/x/claude-tunnel-server-copy":             "client",
+		`C:\Claude Tunnel\Claude Tunnel.exe`:       "client",
+		`C:\TernaraTunnel\TernaraTunnel.exe`:      "client",
+		`C:\Claude Tunnel\claude-tunnel-server.exe`: "server",
 	}
 	for exe, want := range cases {
 		if got := modeFromExe(exe); got != want {
 			t.Errorf("modeFromExe(%q) = %q, want %q", exe, got, want)
+		}
+	}
+}
+
+func TestClientTrayIcon(t *testing.T) {
+	cases := []struct {
+		goos, title string
+		want        ui.Icon
+	}{
+		{"darwin", titleOK, ui.IconNone},
+		{"darwin", titleNo, ui.IconNone},
+		{"windows", titleOK, ui.IconCheckGreen},
+		{"windows", titleNo, ui.IconNone},
+		{"windows", "Claude: ...", ui.IconNone},
+	}
+	for _, tc := range cases {
+		if got := clientTrayIcon(tc.goos, tc.title); got != tc.want {
+			t.Errorf("clientTrayIcon(%q, %q) = %v, want %v", tc.goos, tc.title, got, tc.want)
 		}
 	}
 }
@@ -94,9 +115,14 @@ func TestSystemAllowed(t *testing.T) {
 }
 
 func TestPickServerAddr(t *testing.T) {
+	defer func() { embeddedServerAddr = "" }()
 	res := t.TempDir()
 	if got, src := pickServerAddr(options{}, res); got != config.DefaultServerAddr || src != rules.AddrDefault {
 		t.Errorf("default: %q source %d", got, src)
+	}
+	embeddedServerAddr = "100.64.0.9:8443"
+	if got, src := pickServerAddr(options{}, res); got != "100.64.0.9:8443" || src != rules.AddrFromFile {
+		t.Errorf("embedded: %q source %d", got, src)
 	}
 	if err := os.WriteFile(filepath.Join(res, "server-addr"), []byte("100.101.102.103:8443\n"), 0o644); err != nil {
 		t.Fatal(err)

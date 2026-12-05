@@ -1,74 +1,20 @@
+//go:build !windows
+
 package sysconf
 
 import (
-	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io/fs"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"testing"
 
 	"claude-tunnel/internal/appcfg"
 	"claude-tunnel/internal/claudecfg"
 	"claude-tunnel/internal/config"
-	"claude-tunnel/internal/rules"
 )
-
-// ErrServerMachine is returned when the server state dir exists: system
-// changes are refused on the server machine.
-var ErrServerMachine = errors.New("sysconf: the server state dir exists; system changes are refused on the server machine")
-
-// errUnderTest is returned by the real constructors under go test.
-var errUnderTest = errors.New("sysconf: real runner and real paths are not allowed under go test")
-
-const (
-	proxiesName   = "proxies.json"
-	installName   = "install.sh"
-	uninstallName = "uninstall.sh"
-)
-
-// Runner runs one command and returns its combined output.
-type Runner interface {
-	Run(name string, args ...string) ([]byte, error)
-}
-
-type execRunner struct{}
-
-func (execRunner) Run(name string, args ...string) ([]byte, error) {
-	out, err := exec.Command(name, args...).CombinedOutput()
-	if err != nil {
-		return out, fmt.Errorf("%s: %w: %s", filepath.Base(name), err, bytes.TrimSpace(out))
-	}
-	return out, nil
-}
-
-// NewRealRunner returns the Runner that executes commands. It fails under
-// go test.
-func NewRealRunner() (Runner, error) {
-	if testing.Testing() {
-		return nil, errUnderTest
-	}
-	return execRunner{}, nil
-}
-
-// Paths holds every path the system changes touch, so tests can point all
-// of them into a temp dir.
-type Paths struct {
-	Settings       string // ~/.claude/settings.json
-	CodexConfig    string // ~/.codex/config.toml (optional)
-	GeminiEnv      string // ~/.gemini/.env (optional)
-	StateDir       string // client state dir; also holds the root scripts while they run
-	BackupDir      string // StateDir/backup
-	Installed      string // StateDir/installed.json
-	AgentPlist     string // ~/Library/LaunchAgents/<client label>.plist
-	Exe            string // client executable run by the LaunchAgent
-	ServerStateDir string // its existence marks the server machine
-	AnchorFile     string // /Library/Application Support/ClaudeTunnel/pf.anchor
-	DaemonPlist    string // /Library/LaunchDaemons/<daemon label>.plist
-}
 
 // RealPaths returns the paths of the current user. stateDir "" means the
 // default client state dir. It fails under go test.
@@ -126,51 +72,6 @@ func (p Paths) check() error {
 	return nil
 }
 
-// ShouldApply reports whether client system changes are allowed: not with
-// -no-system, not with CLAUDE_TUNNEL_NO_SYSTEM set to any value, and not
-// on the server machine (specs/client_rules.t27).
-func ShouldApply(noSystemFlag bool, noSystemEnv string, serverDirExists bool) bool {
-	return rules.ClientShouldApply(noSystemFlag, noSystemEnv != "", serverDirExists)
-}
-
-func exists(path string) bool {
-	_, err := os.Lstat(path)
-	return err == nil
-}
-
-// IsInstalled reports whether Apply has completed for p.
-func IsInstalled(p Paths) bool { return exists(p.Installed) }
-
-func writeFile(path string, data []byte, perm fs.FileMode) error {
-	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
-		return err
-	}
-	tmp := path + ".tmp"
-	if err := os.WriteFile(tmp, data, perm); err != nil {
-		return err
-	}
-	if err := os.Chmod(tmp, perm); err != nil {
-		os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, path)
-}
-
-func loadBackup(p Paths) ([]ServiceProxy, error) {
-	data, err := os.ReadFile(filepath.Join(p.BackupDir, proxiesName))
-	if errors.Is(err, fs.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	var b []ServiceProxy
-	if err := json.Unmarshal(data, &b); err != nil {
-		return nil, fmt.Errorf("sysconf: %s: %w", proxiesName, err)
-	}
-	return b, nil
-}
-
 // backupProxies lists the enabled services and saves the auto-proxy state
 // of each one that is not saved yet. Saved entries are never overwritten.
 func backupProxies(r Runner, p Paths) ([]string, error) {
@@ -222,12 +123,6 @@ func backupProxies(r Runner, p Paths) ([]string, error) {
 	return services, nil
 }
 
-// adminCommand is the AppleScript that runs script as root after one
-// administrator prompt.
-func adminCommand(script string) string {
-	return `do shell script "/bin/sh " & quoted form of ` + appleScriptString(script) + ` with administrator privileges`
-}
-
 // runRoot writes text to StateDir/name and runs it once as root.
 func runRoot(r Runner, p Paths, name, text string) error {
 	if err := os.MkdirAll(p.StateDir, 0o700); err != nil {
@@ -242,11 +137,6 @@ func runRoot(r Runner, p Paths, name, text string) error {
 		return fmt.Errorf("sysconf: %s: %w", name, err)
 	}
 	return nil
-}
-
-type installed struct {
-	Version  int      `json:"version"`
-	Services []string `json:"services"`
 }
 
 // Apply makes the client system changes, in this order: back up the
@@ -324,4 +214,9 @@ func Undo(r Runner, p Paths) error {
 		}
 	}
 	return nil
+}
+
+// FirewallRulesExist reports whether the static pf anchor file is present.
+func FirewallRulesExist() bool {
+	return exists(config.AnchorFile)
 }

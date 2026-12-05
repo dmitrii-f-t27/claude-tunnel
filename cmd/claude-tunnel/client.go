@@ -9,12 +9,10 @@ import (
 	"net"
 	"net/http"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
-	"syscall"
 	"time"
 
 	"claude-tunnel/internal/appcfg"
@@ -335,7 +333,7 @@ func (c *client) collect(ctx context.Context) checkResult {
 	r := checkResult{
 		Seeded:            c.seeded,
 		ProtectionMissing: c.isProtectionMissing(),
-		DaemonPlist:       exists(config.DaemonPlistFile),
+		DaemonPlist:       protectionInstalled(),
 		Installed:         exists(filepath.Join(c.stateDir, "installed.json")),
 	}
 	state, authURL, selfIP, err := c.tun.status(ctx)
@@ -380,8 +378,19 @@ func (c *client) collect(ctx context.Context) checkResult {
 	return r
 }
 
+func clientTrayIcon(goos, title string) ui.Icon {
+	if goos != "windows" {
+		return ui.IconNone
+	}
+	if title == titleOK {
+		return ui.IconCheckGreen
+	}
+	return ui.IconNone
+}
+
 func (c *client) show(r checkResult) {
 	v := viewOf(r)
+	c.h.SetIcon(clientTrayIcon(runtime.GOOS, v.Title))
 	c.h.SetTitle(v.Title)
 	for i, l := range v.Lines {
 		c.h.SetLine(i, l)
@@ -477,20 +486,6 @@ func (c *client) applySystem() {
 		c.syncAppConfigs(c.currentMask())
 	}
 	c.checkWait()
-}
-
-func pbcopy(text string) error {
-	cmd := exec.Command("/usr/bin/pbcopy")
-	cmd.Stdin = strings.NewReader(text)
-	return cmd.Run()
-}
-
-func macOSVersion() string {
-	v, err := syscall.Sysctl("kern.osproductversion")
-	if err != nil {
-		return ""
-	}
-	return v
 }
 
 // copyReport runs a check, writes the report and copies it.

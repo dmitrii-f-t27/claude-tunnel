@@ -4,10 +4,9 @@
 package ui
 
 import (
-	"os/exec"
+	"runtime"
 	"strings"
 	"sync"
-	"testing"
 
 	"fyne.io/systray"
 )
@@ -133,6 +132,18 @@ func (t *tray) SetIcon(icon Icon) {
 	}
 	t.icon = icon
 
+	if runtime.GOOS == "windows" {
+		switch icon {
+		case IconCheckGreen:
+			systray.SetIcon(checkGreenIconICO())
+		case IconCheckTemplate:
+			systray.SetIcon(checkAmberIconICO())
+		default:
+			systray.SetIcon(checkAmberIconICO())
+		}
+		return
+	}
+
 	switch icon {
 	case IconCheckTemplate:
 		b := checkTemplateIconPNG()
@@ -153,6 +164,17 @@ func (t *tray) SetTitle(text string) {
 		return
 	}
 	t.title = text
+	if runtime.GOOS == "windows" {
+		systray.SetTooltip("Claude Tunnel — " + text)
+		if t.icon == IconNone {
+			if text == "Claude: OK" {
+				systray.SetIcon(checkGreenIconICO())
+			} else {
+				systray.SetIcon(checkAmberIconICO())
+			}
+		}
+		return
+	}
 	systray.SetTitle(text)
 }
 
@@ -291,20 +313,18 @@ func (t *tray) SetLogin(url string) {
 	}
 }
 
-// openURL opens an https URL in the default browser.
-func openURL(u string) {
-	if strings.HasPrefix(u, "https://") {
-		_ = exec.Command("/usr/bin/open", u).Start()
-	}
-}
-
 // Run shows the menu and blocks until Quit. It must run on the main
 // goroutine. ready gets the Handle once the menu exists; exit runs when
 // the menu loop ends.
 func Run(spec Spec, ready func(Handle), exit func()) {
 	systray.Run(func() {
-		systray.SetTitle(spec.Title)
-		systray.SetTooltip("Claude Tunnel")
+		if runtime.GOOS == "windows" {
+			systray.SetIcon(checkAmberIconICO())
+			systray.SetTooltip("Claude Tunnel — " + spec.Title)
+		} else {
+			systray.SetTitle(spec.Title)
+			systray.SetTooltip("Claude Tunnel")
+		}
 		t := &tray{
 			title:          spec.Title,
 			lineTexts:      append([]string(nil), spec.Lines...),
@@ -433,40 +453,6 @@ func appleScriptString(s string) string {
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return `"` + s + `"`
-}
-
-// Prompt shows a single-line input dialog using osascript and returns the
-// trimmed value and true when confirmed, or ("", false) on cancel/error or
-// under go test.
-func Prompt(title, message, defaultVal string) (string, bool) {
-	if testing.Testing() {
-		return "", false
-	}
-	script := `text returned of (display dialog ` + appleScriptString(message) +
-		` with title ` + appleScriptString(title) +
-		` default answer ` + appleScriptString(defaultVal) +
-		` buttons {"Отмена", "Сохранить"} default button "Сохранить")`
-	out, err := exec.Command("/usr/bin/osascript", "-e", script).Output()
-	if err != nil {
-		return "", false
-	}
-	return strings.TrimSpace(string(out)), true
-}
-
-// Alert shows a modal message and waits until the user closes it. It
-// needs no menu and no admin rights.
-func Alert(message string) {
-	script := `display alert "Claude Tunnel" message ` + appleScriptString(message) +
-		` as critical buttons {"OK"} default button "OK"`
-	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
-}
-
-// Notice is Alert for an informational message: the same dialog without
-// the critical mark.
-func Notice(message string) {
-	script := `display alert "Claude Tunnel" message ` + appleScriptString(message) +
-		` as informational buttons {"OK"} default button "OK"`
-	_ = exec.Command("/usr/bin/osascript", "-e", script).Run()
 }
 
 type headless struct {

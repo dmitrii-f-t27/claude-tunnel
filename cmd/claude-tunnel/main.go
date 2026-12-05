@@ -15,14 +15,13 @@ import (
 	"log"
 	"net/netip"
 	"os"
-	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
 	"syscall"
-	"testing"
 	"time"
 
 	"claude-tunnel/internal/clientacl"
@@ -37,10 +36,11 @@ import (
 	"claude-tunnel/internal/ui"
 )
 
-// Set by scripts/build.sh through -ldflags -X.
+// Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version   = "0.7.1"
-	buildDate = "dev"
+	version            = "0.8.0"
+	buildDate          = "dev"
+	embeddedServerAddr = ""
 )
 
 // probeSuffix is set only in a probe build, through
@@ -88,10 +88,18 @@ type options struct {
 	devFlags      bool // -headless, -state-dir or -mode given
 }
 
+func baseExeName(p string) string {
+	if i := strings.LastIndexAny(p, `/\`); i >= 0 {
+		return p[i+1:]
+	}
+	return p
+}
+
 // modeFromExe returns "server" for the server executable name, else
 // "client".
 func modeFromExe(exe string) string {
-	if filepath.Base(exe) == config.ServerExeName {
+	base := baseExeName(exe)
+	if base == config.ServerExeName || strings.EqualFold(base, config.ServerExeName+".exe") {
 		return "server"
 	}
 	return "client"
@@ -122,18 +130,27 @@ func systemAllowed(noSystem bool, getenv func(string) string, serverStateDir, ex
 	return rules.ClientSystemAllowed(noSystem, getenv(config.NoSystemEnv) != "", err == nil, isTranslocated(exe))
 }
 
-// resourcesDir is Contents/Resources of the bundle that holds exe.
+// resourcesDir returns the folder containing seed, server-addr and
+// forbidden-hosts: Contents/Resources on macOS, or the executable's directory
+// on Windows.
 func resourcesDir(exe string) string {
+	if runtime.GOOS == "windows" {
+		return filepath.Dir(exe)
+	}
 	return filepath.Clean(filepath.Join(filepath.Dir(exe), "..", "Resources"))
 }
 
 // pickServerAddr returns the server address and its source (rules.Addr*):
-// -server-addr when set, else the content of Resources/server-addr when
-// present, else the default (specs/client_rules.t27).
+// -server-addr when set, else the content of Resources/server-addr (or
+// embeddedServerAddr baked by -ldflags -X), else the default
+// (specs/client_rules.t27).
 func pickServerAddr(o options, resources string) (addr string, source int) {
 	var file string
 	if b, err := os.ReadFile(filepath.Join(resources, "server-addr")); err == nil {
 		file = strings.TrimSpace(string(b))
+	}
+	if file == "" {
+		file = strings.TrimSpace(embeddedServerAddr)
 	}
 	source = rules.ClientAddrSource(o.serverAddrSet, file != "")
 	switch source {
@@ -145,9 +162,9 @@ func pickServerAddr(o options, resources string) (addr string, source int) {
 	return config.DefaultServerAddr, source
 }
 
-// inBundle reports whether exe runs from an .app bundle.
+// inBundle reports whether exe runs from a macOS .app bundle.
 func inBundle(exe string) bool {
-	return strings.Contains(exe, ".app/Contents/MacOS/")
+	return runtime.GOOS != "windows" && strings.Contains(exe, ".app/Contents/MacOS/")
 }
 
 func executable() string {
@@ -558,27 +575,6 @@ func bootoutArgs(uid int) []string {
 	return []string{"/bin/launchctl", "bootout", "gui/" + strconv.Itoa(uid) + "/" + serverLabel(probeSuffix)}
 }
 
-var errUnloadUnderTest = errors.New("server: unloading the launchd job is not allowed under go test")
-
-// unloadServerAgent unloads the server's launchd job, so launchd does not
-// start the server again until the next login. launchd sends SIGTERM to
-// the job while launchctl runs, so launchctl gets its own process group.
-// It refuses under go test.
-func unloadServerAgent() error {
-	if testing.Testing() {
-		return errUnloadUnderTest
-	}
-	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
-	defer cancel()
-	args := bootoutArgs(os.Getuid())
-	cmd := exec.CommandContext(ctx, args[0], args[1:]...)
-	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	if out, err := cmd.CombinedOutput(); err != nil {
-		return fmt.Errorf("%s: %w: %s", strings.Join(args, " "), err, strings.TrimSpace(string(out)))
-	}
-	return nil
-}
-
 // writeServerAgent writes the server login item of label under home when
 // the server runs from an .app bundle and the file's text differs: a moved
 // or reinstalled program gets a plist for its current path. launchd keeps
@@ -742,13 +738,7 @@ func runServer(o options, exe string) int {
 		OnChange: triggerNotify,
 	}
 
-	// -i: no idle sleep; -s: no system sleep on AC power.
-	caff := exec.Command("/usr/bin/caffeinate", "-is", "-w", strconv.Itoa(os.Getpid()))
-	if err := caff.Start(); err != nil {
-		logger.Printf("server: caffeinate: %v", err)
-	} else {
-		go caff.Wait()
-	}
+	stopSleep := startSleepInhibitor(logger)
 	if rules.ServerWritesAgent(inBundle(exe), o.noSystem) && homeErr == nil {
 		if err := writeServerAgent(home, label, exe, logger); err != nil {
 			logger.Printf("server: %v", err)
@@ -770,9 +760,7 @@ func runServer(o options, exe string) int {
 		ln.Close()
 		node.Close()
 		geo.Close()
-		if caff.Process != nil {
-			caff.Process.Kill()
-		}
+		stopSleep()
 	}
 	ctl = &serverCtl{
 		setEnabled: px.SetEnabled,
