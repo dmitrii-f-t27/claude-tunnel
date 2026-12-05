@@ -43,6 +43,11 @@
 #define SV_HO_SERVE 0
 #define SV_HO_BOOTSTRAP 1
 #define SV_HO_BOOTOUT_THEN_BOOTSTRAP 2
+#define SV_CL_OFFLINE 0
+#define SV_CL_ONLINE 1
+#define SV_CL_RECENT 2
+#define SV_CL_ACTIVE 3
+#define SV_CL_BLOCKED 4
 
 /* -------------------------------------------------------
    Function prototypes
@@ -65,6 +70,9 @@ uint32_t sv_start_plan(bool env_is_label, bool in_bundle, bool no_system, bool d
 bool sv_busy_is_notice(uint32_t plan);
 uint32_t sv_handover_step(bool job_loaded, bool job_pid_is_self);
 bool sv_handover_done(bool bootstrap_ok, bool job_runs);
+bool sv_peer_allowed(uint32_t mode, bool peer_blocked);
+uint32_t sv_client_state(bool blocked, uint32_t open_conns, bool recent, bool online);
+bool sv_show_unblock_all(uint32_t blocked_count);
 
 /* -------------------------------------------------------
    Function implementations
@@ -178,6 +186,33 @@ uint32_t sv_handover_step(bool job_loaded, bool job_pid_is_self) {
 
 bool sv_handover_done(bool bootstrap_ok, bool job_runs) {
     return (bootstrap_ok && job_runs);
+}
+
+bool sv_peer_allowed(uint32_t mode, bool peer_blocked) {
+    if ((sv_accepts(mode) == false)) {
+        return false;
+    }
+    return (peer_blocked == false);
+}
+
+uint32_t sv_client_state(bool blocked, uint32_t open_conns, bool recent, bool online) {
+    if (blocked) {
+        return SV_CL_BLOCKED;
+    }
+    if ((open_conns > 0)) {
+        return SV_CL_ACTIVE;
+    }
+    if (recent) {
+        return SV_CL_RECENT;
+    }
+    if (online) {
+        return SV_CL_ONLINE;
+    }
+    return SV_CL_OFFLINE;
+}
+
+bool sv_show_unblock_all(uint32_t blocked_count) {
+    return (blocked_count > 0);
 }
 
 /* -------------------------------------------------------
@@ -317,6 +352,39 @@ void test_sv_icon_and_activity(void) {
     assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE));
 }
 
+void test_sv_client_acl_rules(void) {
+    assert((SV_CL_OFFLINE == 0));
+    assert((SV_CL_ONLINE == 1));
+    assert((SV_CL_RECENT == 2));
+    assert((SV_CL_ACTIVE == 3));
+    assert((SV_CL_BLOCKED == 4));
+    assert((sv_peer_allowed(SV_MODE_ON, false) == true));
+    assert((sv_peer_allowed(SV_MODE_ON, true) == false));
+    assert((sv_peer_allowed(SV_MODE_OFF, false) == false));
+    assert((sv_peer_allowed(SV_MODE_OFF, true) == false));
+    assert((sv_peer_allowed(9, false) == false));
+    assert((sv_peer_allowed(9, true) == false));
+    assert((sv_client_state(false, 0, false, false) == SV_CL_OFFLINE));
+    assert((sv_client_state(false, 0, false, true) == SV_CL_ONLINE));
+    assert((sv_client_state(false, 0, true, false) == SV_CL_RECENT));
+    assert((sv_client_state(false, 0, true, true) == SV_CL_RECENT));
+    assert((sv_client_state(false, 1, false, false) == SV_CL_ACTIVE));
+    assert((sv_client_state(false, 1, false, true) == SV_CL_ACTIVE));
+    assert((sv_client_state(false, 1, true, false) == SV_CL_ACTIVE));
+    assert((sv_client_state(false, 2, true, true) == SV_CL_ACTIVE));
+    assert((sv_client_state(true, 0, false, false) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 0, false, true) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 0, true, false) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 0, true, true) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 1, false, false) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 1, false, true) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 1, true, false) == SV_CL_BLOCKED));
+    assert((sv_client_state(true, 3, true, true) == SV_CL_BLOCKED));
+    assert((sv_show_unblock_all(0) == false));
+    assert((sv_show_unblock_all(1) == true));
+    assert((sv_show_unblock_all(5) == true));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -330,7 +398,8 @@ int main(void) {
     test_sv_agent_rules();
     test_sv_start_rules();
     test_sv_icon_and_activity();
-    printf("All %d tests passed.\n", 5);
+    test_sv_client_acl_rules();
+    printf("All %d tests passed.\n", 6);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

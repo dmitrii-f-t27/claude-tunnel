@@ -12,7 +12,9 @@ import (
 	"time"
 
 	"claude-tunnel/internal/appcfg"
+	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/geoip"
 	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
@@ -459,8 +461,13 @@ func TestMenuSpecs(t *testing.T) {
 		t.Error("client spec: install must start hidden; alert line empty")
 	}
 
-	ss := serverSpec(nop, nop, nop)
-	wantSrv := map[int]string{srvActDisable: "Выключить", srvActEnable: "Включить", srvActQuit: "Выход"}
+	ss := serverSpec(func(int, int) {}, nop, nop, nop, nop)
+	wantSrv := map[int]string{
+		srvActUnblockAll: "Разрешить всех отключённых",
+		srvActDisable:    "Выключить",
+		srvActEnable:     "Включить",
+		srvActQuit:       "Выход",
+	}
 	if len(ss.Actions) != len(wantSrv) {
 		t.Fatalf("server actions %+v", ss.Actions)
 	}
@@ -469,8 +476,12 @@ func TestMenuSpecs(t *testing.T) {
 			t.Errorf("server action %d = %q, want %q", i, ss.Actions[i].Title, w)
 		}
 	}
-	if ss.Actions[srvActDisable].Hidden || !ss.Actions[srvActEnable].Hidden || ss.Actions[srvActQuit].Hidden {
-		t.Error("server spec: only Включить starts hidden")
+	if !ss.Actions[srvActUnblockAll].Hidden || ss.Actions[srvActDisable].Hidden || !ss.Actions[srvActEnable].Hidden || ss.Actions[srvActQuit].Hidden {
+		t.Error("server spec: Разрешить всех отключённых and Включить must start hidden")
+	}
+	if ss.SubMenus.Slots != srvMaxClientSlots || ss.SubMenus.LinesPerSlot != srvSubLines ||
+		len(ss.SubMenus.Actions) != srvSubNumActions || !ss.SubMenusOverflow {
+		t.Fatalf("server submenus spec mismatch: %+v overflow=%v", ss.SubMenus, ss.SubMenusOverflow)
 	}
 	texts := append([]string(nil), ss.Lines...)
 	for _, a := range ss.Actions {
@@ -485,20 +496,23 @@ func TestMenuSpecs(t *testing.T) {
 
 // fakeHandle records what a menu shows.
 type fakeHandle struct {
-	mu      sync.Mutex
-	icon    ui.Icon
-	title   string
-	lines   map[int]string
-	login   string
-	toggles map[int]bool
-	visible map[int]bool
+	mu       sync.Mutex
+	icon     ui.Icon
+	title    string
+	lines    map[int]string
+	login    string
+	subMenus map[int]ui.SubMenuView
+	overflow string
+	toggles  map[int]bool
+	visible  map[int]bool
 }
 
 func newFakeHandle() *fakeHandle {
 	return &fakeHandle{
-		lines:   map[int]string{},
-		toggles: map[int]bool{},
-		visible: map[int]bool{srvActDisable: true, srvActEnable: false, srvActQuit: true},
+		lines:    map[int]string{},
+		subMenus: map[int]ui.SubMenuView{},
+		toggles:  map[int]bool{},
+		visible:  map[int]bool{srvActUnblockAll: false, srvActDisable: true, srvActEnable: false, srvActQuit: true},
 	}
 }
 
@@ -518,6 +532,16 @@ func (f *fakeHandle) SetActionVisible(i int, v bool) {
 func (f *fakeHandle) SetToggleChecked(i int, checked bool) {
 	f.mu.Lock()
 	f.toggles[i] = checked
+	f.mu.Unlock()
+}
+func (f *fakeHandle) SetSubMenu(slot int, view ui.SubMenuView) {
+	f.mu.Lock()
+	f.subMenus[slot] = view
+	f.mu.Unlock()
+}
+func (f *fakeHandle) SetSubMenuOverflow(text string) {
+	f.mu.Lock()
+	f.overflow = text
 	f.mu.Unlock()
 }
 
@@ -709,28 +733,28 @@ func TestClientCorrelationAndOverflow(t *testing.T) {
 	}
 
 	v := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Peers: peers, Stats: stats, Now: now})
-	if want := "Клиенты: 4 (в сети 2, активны 2)"; v.Lines[srvLineClientsHdr] != want {
+	if want := "Клиенты: 4 (активны 2, в сети 2) — наведите на IP:"; v.Lines[srvLineClientsHdr] != want {
 		t.Fatalf("clients hdr = %q, want %q", v.Lines[srvLineClientsHdr], want)
 	}
-	if want := "  • dual-laptop (100.64.0.2) — активен, 2 соед., напрямую, 2.0 КБ"; v.Lines[srvLineClient0] != want {
-		t.Errorf("client0 = %q, want %q", v.Lines[srvLineClient0], want)
+	if v.SlotIPs[0] != "100.64.0.2" || !strings.HasPrefix(v.SubMenus[0].Title, "🟢 100.64.0.2 — … · активен (2 соед., 2.0 КБ)") {
+		t.Errorf("slot0 = ip=%q title=%q", v.SlotIPs[0], v.SubMenus[0].Title)
 	}
-	if want := "  • relay-mac (100.101.102.103) — активен недавно, relay fra, 512 Б, посл. 14:59:30"; v.Lines[srvLineClient1] != want {
-		t.Errorf("client1 = %q, want %q", v.Lines[srvLineClient1], want)
+	if v.SlotIPs[1] != "100.101.102.103" || !strings.Contains(v.SubMenus[1].Title, "Германия") || !strings.Contains(v.SubMenus[1].Title, "недавно (512 Б)") {
+		t.Errorf("slot1 = ip=%q title=%q", v.SlotIPs[1], v.SubMenus[1].Title)
 	}
-	if want := "  • 192.0.2.50 — не в сети, 200 Б, посл. 14:58:00"; v.Lines[srvLineClient2] != want {
-		t.Errorf("client2 = %q, want %q", v.Lines[srvLineClient2], want)
+	if v.SlotIPs[2] != "192.0.2.50" || !strings.HasPrefix(v.SubMenus[2].Title, "⚫ 192.0.2.50 — не в сети") {
+		t.Errorf("slot2 = ip=%q title=%q", v.SlotIPs[2], v.SubMenus[2].Title)
 	}
-	if want := "  • offline-old (100.64.0.9) — не в сети, был 14:30"; v.Lines[srvLineClient3] != want {
-		t.Errorf("client3 = %q, want %q", v.Lines[srvLineClient3], want)
+	if v.SlotIPs[3] != "100.64.0.9" || !strings.HasPrefix(v.SubMenus[3].Title, "⚫ 100.64.0.9 — не в сети") {
+		t.Errorf("slot3 = ip=%q title=%q", v.SlotIPs[3], v.SubMenus[3].Title)
 	}
-	if v.Lines[srvLineClientMore] != "" {
-		t.Errorf("unexpected overflow line %q", v.Lines[srvLineClientMore])
+	if v.Overflow != "" {
+		t.Errorf("unexpected overflow line %q", v.Overflow)
 	}
 
-	// Overflow (> 6 clients).
+	// Overflow (> 16 clients).
 	var many []tsn.PeerInfo
-	for i := 1; i <= 8; i++ {
+	for i := 1; i <= 18; i++ {
 		many = append(many, tsn.PeerInfo{
 			HostName: fmt.Sprintf("peer-%d", i),
 			IPs:      []netip.Addr{netip.MustParseAddr(fmt.Sprintf("192.0.2.%d", i))},
@@ -738,11 +762,11 @@ func TestClientCorrelationAndOverflow(t *testing.T) {
 		})
 	}
 	vo := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Peers: many, Now: now})
-	if want := "Клиенты: 8 (в сети 8)"; vo.Lines[srvLineClientsHdr] != want {
+	if want := "Клиенты: 18 (активны 0, в сети 18) — наведите на IP:"; vo.Lines[srvLineClientsHdr] != want {
 		t.Errorf("overflow hdr = %q, want %q", vo.Lines[srvLineClientsHdr], want)
 	}
-	if want := "  … и ещё 2"; vo.Lines[srvLineClientMore] != want {
-		t.Errorf("overflow more = %q, want %q", vo.Lines[srvLineClientMore], want)
+	if want := "  … и ещё 2 клиентов"; vo.Overflow != want {
+		t.Errorf("overflow more = %q, want %q", vo.Overflow, want)
 	}
 }
 
@@ -800,7 +824,7 @@ func TestServerDisableEnable(t *testing.T) {
 	h.mu.Lock()
 	cHdr := h.lines[srvLineClientsHdr]
 	h.mu.Unlock()
-	if cHdr != "Клиенты: 1 (в сети 1)" {
+	if cHdr != "Клиенты: 1 (активны 0, в сети 1) — наведите на IP:" {
 		t.Fatalf("failed peers read lost peers: %q", cHdr)
 	}
 
@@ -1056,5 +1080,233 @@ func TestClientToggleApp(t *testing.T) {
 	c.toggleApp(numToggles)
 	if c.currentMask() != wantMask {
 		t.Fatal("out-of-bounds toggle changed mask")
+	}
+}
+
+func TestServerSubMenuGeoAndDetails(t *testing.T) {
+	now := time.Date(2026, 12, 5, 15, 0, 0, 0, time.UTC)
+	peers := []tsn.PeerInfo{
+		{
+			HostName: "macbook",
+			OS:       "macOS",
+			UserName: "Alice",
+			IPs:      []netip.Addr{netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("fd7a:115c:a1e0::2")},
+			Online:   true,
+			CurAddr:  "203.0.113.10:41641",
+		},
+		{
+			HostName: "iphone",
+			OS:       "iOS",
+			IPs:      []netip.Addr{netip.MustParseAddr("100.64.0.9")},
+			Online:   true,
+			Relay:    "sao",
+		},
+	}
+	stats := proxy.Stats{
+		ActiveConns:  1,
+		TotalConns:   10,
+		LastActivity: now.Add(-5 * time.Second),
+		Peers: []proxy.PeerStats{
+			{
+				IP:          "100.64.0.2",
+				ActiveConns: 1,
+				TotalConns:  8,
+				BytesUp:     1024,
+				BytesDown:   2048,
+				FirstSeen:   now.Add(-2 * time.Hour),
+				LastSeen:    now.Add(-5 * time.Second),
+				Hosts: []proxy.HostStats{
+					{Host: "claude.ai", ActiveConns: 1, TotalConns: 5, LastSeen: now},
+					{Host: "chatgpt.com", TotalConns: 3, LastSeen: now.Add(-time.Minute)},
+				},
+			},
+			{
+				IP:           "100.64.0.9",
+				BlockedConns: 4,
+				FirstSeen:    now.Add(-time.Hour),
+				LastBlocked:  now.Add(-10 * time.Second),
+			},
+		},
+	}
+	acl := map[string]clientacl.Entry{
+		"100.64.0.2": {IP: "100.64.0.2", Label: "Work Mac"},
+		"100.64.0.9": {IP: "100.64.0.9", Blocked: true},
+	}
+	geo := map[string]geoip.Info{
+		"203.0.113.10": {
+			IP:          "203.0.113.10",
+			CountryCode: "BR",
+			CountryName: "Бразилия",
+			Flag:        "🇧🇷",
+			City:        "Florianopolis",
+			Org:         "AS456 Net",
+			Source:      "geoip",
+		},
+	}
+	selfGeo := &geoip.Info{
+		IP:          "198.51.100.1",
+		CountryCode: "US",
+		CountryName: "США",
+		Flag:        "🇺🇸",
+		City:        "Miami",
+		Source:      "geoip",
+	}
+
+	v := serverView(serverState{
+		Mode:    rules.ModeOn,
+		State:   "Running",
+		IPs:     "100.64.0.1",
+		Peers:   peers,
+		Stats:   stats,
+		ACL:     acl,
+		Geo:     geo,
+		SelfGeo: selfGeo,
+		Now:     now,
+	})
+	if v.Lines[srvLineExit] != "Выход сервера: 198.51.100.1 · 🇺🇸 США, Miami" {
+		t.Fatalf("srvLineExit = %q", v.Lines[srvLineExit])
+	}
+	if !v.ShowUnblockAll {
+		t.Fatal("ShowUnblockAll = false, want true")
+	}
+	if v.Lines[srvLineClientsHdr] != "Клиенты: 2 (активны 1, в сети 2, откл. 1) — наведите на IP:" {
+		t.Fatalf("clients hdr = %q", v.Lines[srvLineClientsHdr])
+	}
+	// Slot 0: active labeled Mac.
+	s0 := v.SubMenus[0]
+	if s0.Title != "🟢 100.64.0.2 (Work Mac) — 🇧🇷 Бразилия · активен (1 соед., 3.0 КБ)" {
+		t.Fatalf("s0.Title = %q", s0.Title)
+	}
+	if !strings.Contains(s0.Lines[2], "🇧🇷 Бразилия, Florianopolis") || !strings.Contains(s0.Lines[3], "203.0.113.10 (AS456 Net) · напрямую P2P") {
+		t.Fatalf("s0 geo/link lines = %q", s0.Lines)
+	}
+	if s0.Lines[6] != "Сайты клиента: claude.ai, chatgpt.com" {
+		t.Fatalf("s0 hosts line = %q", s0.Lines[6])
+	}
+	if s0.Actions[srvSubActDisconnect].Disabled {
+		t.Fatal("disconnect disabled for active peer")
+	}
+	// Slot 1: blocked DERP relay iPhone.
+	s1 := v.SubMenus[1]
+	if s1.Title != "⛔ 100.64.0.9 — 🇧🇷 Бразилия · ОТКЛЮЧЁН" {
+		t.Fatalf("s1.Title = %q", s1.Title)
+	}
+	if s1.Lines[0] != "Статус: ⛔ Доступ отключён (отклонено попыток: 4)" {
+		t.Fatalf("s1 status = %q", s1.Lines[0])
+	}
+	if s1.Lines[2] != "Откуда: 🇧🇷 Сан-Паулу, Бразилия (через реле DERP sao)" {
+		t.Fatalf("s1 where = %q", s1.Lines[2])
+	}
+	if s1.Actions[srvSubActToggleBlock].Title != "✅ Включить доступ (разрешить)" || !s1.Actions[srvSubActDisconnect].Disabled {
+		t.Fatalf("s1 actions = %+v", s1.Actions)
+	}
+}
+
+func TestServerCtlBlockDisconnectLabelCopyAndUnblockAll(t *testing.T) {
+	dir := t.TempDir()
+	acl, err := clientacl.Load(filepath.Join(dir, clientacl.FileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	h := newFakeHandle()
+	var closedTargets []string
+	var copied string
+	var promptReply string
+	var promptOK bool
+	var ctl *serverCtl
+	ctl = &serverCtl{
+		setEnabled: func(bool) {},
+		closePeer: func(ips ...string) int {
+			// Verify s.mu is NOT held during closePeer.
+			_ = ctl.currentMode()
+			closedTargets = append([]string(nil), ips...)
+			return len(ips)
+		},
+		acl: acl,
+		prompt: func(title, message, def string) (string, bool) {
+			_ = ctl.currentMode()
+			return promptReply, promptOK
+		},
+		copyText: func(text string) error {
+			_ = ctl.currentMode()
+			copied = text
+			return nil
+		},
+		unload: func() error { return nil },
+		quit:   func() {},
+		logf:   func(string, ...any) {},
+		mode:   rules.ModeOn,
+		ips:    "100.64.0.1",
+	}
+	ctl.setHandle(h)
+	peers := []tsn.PeerInfo{
+		{
+			HostName: "laptop",
+			IPs:      []netip.Addr{netip.MustParseAddr("100.64.0.2"), netip.MustParseAddr("fd7a:115c:a1e0::2")},
+			Online:   true,
+		},
+	}
+	stats := proxy.Stats{
+		Peers: []proxy.PeerStats{{IP: "100.64.0.2", ActiveConns: 2, TotalConns: 2}},
+	}
+	ctl.update("Running", "", "100.64.0.1", nil, peers, nil, stats)
+
+	// Disconnect action.
+	ctl.subMenuAction(0, srvSubActDisconnect)
+	if len(closedTargets) < 2 || closedTargets[0] != "100.64.0.2" {
+		t.Fatalf("disconnect closedTargets = %v", closedTargets)
+	}
+
+	// Copy card action.
+	ctl.subMenuAction(0, srvSubActCopy)
+	if !strings.Contains(copied, "IP: 100.64.0.2") {
+		t.Fatalf("copied card = %q", copied)
+	}
+
+	// Label prompt: cancel leaves empty, save stores label.
+	promptOK, promptReply = false, "ignored"
+	ctl.subMenuAction(0, srvSubActLabel)
+	if acl.Snapshot()["100.64.0.2"].Label != "" {
+		t.Fatal("cancelled prompt saved label")
+	}
+	promptOK, promptReply = true, "My Laptop"
+	ctl.subMenuAction(0, srvSubActLabel)
+	if acl.Snapshot()["100.64.0.2"].Label != "My Laptop" {
+		t.Fatalf("label not saved: %+v", acl.Snapshot())
+	}
+
+	// Block toggles dual-stack ACL, calls closePeer, shows UnblockAll.
+	closedTargets = nil
+	ctl.subMenuAction(0, srvSubActToggleBlock)
+	if !acl.IsBlocked("100.64.0.2") || !acl.IsBlocked("fd7a:115c:a1e0::2") {
+		t.Fatal("dual-stack block failed via subMenuAction")
+	}
+	if len(closedTargets) < 2 {
+		t.Fatalf("block did not close dual-stack IPs: %v", closedTargets)
+	}
+	h.mu.Lock()
+	unblockVis := h.visible[srvActUnblockAll]
+	h.mu.Unlock()
+	if !unblockVis {
+		t.Fatal("srvActUnblockAll not shown after block")
+	}
+
+	// UnblockAll clears block, preserves label, hides srvActUnblockAll.
+	ctl.unblockAll()
+	if acl.IsBlocked("100.64.0.2") || acl.Snapshot()["100.64.0.2"].Label != "My Laptop" {
+		t.Fatalf("unblockAll state wrong: %+v", acl.Snapshot())
+	}
+	h.mu.Lock()
+	unblockVisAfter := h.visible[srvActUnblockAll]
+	h.mu.Unlock()
+	if unblockVisAfter {
+		t.Fatal("srvActUnblockAll still visible after unblockAll")
+	}
+
+	// Clear label via empty prompt.
+	promptOK, promptReply = true, ""
+	ctl.subMenuAction(0, srvSubActLabel)
+	if len(acl.Snapshot()) != 0 {
+		t.Fatalf("empty label did not clean ACL entry: %+v", acl.Snapshot())
 	}
 }

@@ -53,6 +53,13 @@ pub const SV_HO_SERVE : u32 = 0;
 pub const SV_HO_BOOTSTRAP : u32 = 1;
 pub const SV_HO_BOOTOUT_THEN_BOOTSTRAP : u32 = 2;
 
+; --- Per-client ACL states --------------------------------------------------------------------------------------------
+pub const SV_CL_OFFLINE : u32 = 0;
+pub const SV_CL_ONLINE : u32 = 1;
+pub const SV_CL_RECENT : u32 = 2;
+pub const SV_CL_ACTIVE : u32 = 3;
+pub const SV_CL_BLOCKED : u32 = 4;
+
 ; The mode after an action. Quit and an unknown action keep the mode.
 pub fn sv_next_mode(mode: u32, action: u32) -> u32 {
     if (action == SV_ACT_DISABLE) { return SV_MODE_OFF; }
@@ -153,6 +160,26 @@ pub fn sv_handover_step(job_loaded: bool, job_pid_is_self: bool) -> u32 {
 ; The hand-over is done when the load succeeded and the job runs with a stable pid.
 pub fn sv_handover_done(bootstrap_ok: bool, job_runs: bool) -> bool {
     return bootstrap_ok and job_runs;
+}
+
+; Whether a peer is allowed to open new proxy connections in mode.
+pub fn sv_peer_allowed(mode: u32, peer_blocked: bool) -> bool {
+    if (sv_accepts(mode) == false) { return false; }
+    return peer_blocked == false;
+}
+
+; Per-client display status: blocked wins over active/recent/online/offline.
+pub fn sv_client_state(blocked: bool, open_conns: u32, recent: bool, online: bool) -> u32 {
+    if (blocked) { return SV_CL_BLOCKED; }
+    if (open_conns > 0) { return SV_CL_ACTIVE; }
+    if (recent) { return SV_CL_RECENT; }
+    if (online) { return SV_CL_ONLINE; }
+    return SV_CL_OFFLINE;
+}
+
+; Whether the global "unblock all" server menu action is shown.
+pub fn sv_show_unblock_all(blocked_count: u32) -> bool {
+    return blocked_count > 0;
 }
 
 test sv_mode_machine {
@@ -292,4 +319,43 @@ test sv_icon_and_activity {
     assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_NONE;
     assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_NONE;
     assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE;
+}
+
+test sv_client_acl_rules {
+    assert SV_CL_OFFLINE == 0;
+    assert SV_CL_ONLINE == 1;
+    assert SV_CL_RECENT == 2;
+    assert SV_CL_ACTIVE == 3;
+    assert SV_CL_BLOCKED == 4;
+
+    // sv_peer_allowed: all mode x peer_blocked combinations
+    assert sv_peer_allowed(SV_MODE_ON, false) == true;
+    assert sv_peer_allowed(SV_MODE_ON, true) == false;
+    assert sv_peer_allowed(SV_MODE_OFF, false) == false;
+    assert sv_peer_allowed(SV_MODE_OFF, true) == false;
+    assert sv_peer_allowed(9, false) == false;
+    assert sv_peer_allowed(9, true) == false;
+
+    // sv_client_state: all blocked x (open_conns 0/1) x recent x online combinations (16 cases)
+    assert sv_client_state(false, 0, false, false) == SV_CL_OFFLINE;
+    assert sv_client_state(false, 0, false, true) == SV_CL_ONLINE;
+    assert sv_client_state(false, 0, true, false) == SV_CL_RECENT;
+    assert sv_client_state(false, 0, true, true) == SV_CL_RECENT;
+    assert sv_client_state(false, 1, false, false) == SV_CL_ACTIVE;
+    assert sv_client_state(false, 1, false, true) == SV_CL_ACTIVE;
+    assert sv_client_state(false, 1, true, false) == SV_CL_ACTIVE;
+    assert sv_client_state(false, 2, true, true) == SV_CL_ACTIVE;
+    assert sv_client_state(true, 0, false, false) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 0, false, true) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 0, true, false) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 0, true, true) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 1, false, false) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 1, false, true) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 1, true, false) == SV_CL_BLOCKED;
+    assert sv_client_state(true, 3, true, true) == SV_CL_BLOCKED;
+
+    // sv_show_unblock_all
+    assert sv_show_unblock_all(0) == false;
+    assert sv_show_unblock_all(1) == true;
+    assert sv_show_unblock_all(5) == true;
 }

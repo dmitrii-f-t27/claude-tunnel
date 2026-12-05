@@ -77,13 +77,22 @@ func (n *Node) Status(ctx context.Context) (state, authURL string, ips []netip.A
 
 // PeerInfo is what the client reports about one tailnet peer.
 type PeerInfo struct {
-	HostName      string
-	DNSName       string
-	IPs           []netip.Addr
-	Online        bool
-	LastHandshake time.Time
-	CurAddr       string // empty when the path is relayed
-	Relay         string // DERP region
+	HostName            string
+	DNSName             string
+	OS                  string
+	UserName            string
+	UserLogin           string
+	IPs                 []netip.Addr
+	Addrs               []string
+	Online              bool
+	Active              bool
+	LastSeen            time.Time
+	LastHandshake       time.Time
+	CurAddr             string // empty when the path is relayed
+	Relay               string // DERP region
+	LocationCountryCode string
+	LocationCountry     string
+	LocationCity        string
 }
 
 // Peers returns the node's tailnet peers.
@@ -104,15 +113,31 @@ func (n *Node) Peers(ctx context.Context) ([]PeerInfo, error) {
 		if p == nil {
 			continue
 		}
-		peers = append(peers, PeerInfo{
+		pi := PeerInfo{
 			HostName:      p.HostName,
 			DNSName:       p.DNSName,
-			IPs:           p.TailscaleIPs,
+			OS:            p.OS,
+			IPs:           append([]netip.Addr(nil), p.TailscaleIPs...),
+			Addrs:         append([]string(nil), p.Addrs...),
 			Online:        p.Online,
+			Active:        p.Active,
+			LastSeen:      p.LastSeen,
 			LastHandshake: p.LastHandshake,
 			CurAddr:       p.CurAddr,
 			Relay:         p.Relay,
-		})
+		}
+		if st.User != nil {
+			if u, ok := st.User[p.UserID]; ok {
+				pi.UserName = u.DisplayName
+				pi.UserLogin = u.LoginName
+			}
+		}
+		if p.Location != nil {
+			pi.LocationCountryCode = p.Location.CountryCode
+			pi.LocationCountry = p.Location.Country
+			pi.LocationCity = p.Location.City
+		}
+		peers = append(peers, pi)
 	}
 	return peers, nil
 }

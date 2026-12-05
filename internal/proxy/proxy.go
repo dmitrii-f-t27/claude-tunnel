@@ -43,17 +43,22 @@ func DefaultAllowAddr(a netip.Addr) bool {
 const (
 	maxTrackedPeers = 64
 	maxTrackedHosts = 32
+	maxPeerHosts    = 8
 )
 
 // PeerStats is the proxy telemetry for one client IP.
 type PeerStats struct {
-	IP          string
-	ActiveConns int
-	TotalConns  uint64
-	BytesUp     int64
-	BytesDown   int64
-	LastSeen    time.Time
-	LastTarget  string
+	IP           string
+	ActiveConns  int
+	TotalConns   uint64
+	BlockedConns uint64
+	BytesUp      int64
+	BytesDown    int64
+	FirstSeen    time.Time
+	LastSeen     time.Time
+	LastBlocked  time.Time
+	LastTarget   string
+	Hosts        []HostStats
 }
 
 // HostStats is the proxy telemetry for one target host.
@@ -76,13 +81,17 @@ type Stats struct {
 }
 
 type peerEntry struct {
-	ip           string
-	activeConns  int
-	totalConns   uint64
-	bytesUp      atomic.Int64
-	bytesDown    atomic.Int64
-	lastSeenNano atomic.Int64
-	lastTarget   string
+	ip              string
+	activeConns     int
+	totalConns      uint64
+	blockedConns    uint64
+	bytesUp         atomic.Int64
+	bytesDown       atomic.Int64
+	firstSeenNano   int64
+	lastSeenNano    atomic.Int64
+	lastBlockedNano atomic.Int64
+	lastTarget      string
+	hosts           map[string]*hostEntry
 }
 
 type hostEntry struct {
@@ -98,6 +107,9 @@ type Server struct {
 	Dial func(ctx context.Context, network, addr string) (net.Conn, error)
 	// AllowAddr filters resolved addresses. Nil means DefaultAllowAddr.
 	AllowAddr func(netip.Addr) bool
+	// AllowPeer filters normalized client tailnet IPs before resolution/dial.
+	// Nil allows every peer.
+	AllowPeer func(peerIP string) bool
 	// Logf, if set, receives one line per request: peer address, target
 	// and result. Payload is never logged.
 	Logf func(format string, args ...any)
@@ -108,8 +120,8 @@ type Server struct {
 	Now func() time.Time
 
 	mu               sync.Mutex
-	off              bool                  // the zero Server is enabled
-	conns            map[net.Conn]struct{} // open client connections
+	off              bool                // the zero Server is enabled
+	conns            map[net.Conn]string // open client connections -> normalized peer IP
 	activeConns      int
 	totalConns       uint64
 	peers            map[string]*peerEntry
@@ -144,17 +156,43 @@ func (s *Server) Enabled() bool {
 }
 
 // track registers an accepted connection; false when the server is off.
-func (s *Server) track(c net.Conn) bool {
+func (s *Server) track(c net.Conn, peerIP string) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.off {
 		return false
 	}
 	if s.conns == nil {
-		s.conns = map[net.Conn]struct{}{}
+		s.conns = map[net.Conn]string{}
 	}
-	s.conns[c] = struct{}{}
+	s.conns[c] = peerIP
 	return true
+}
+
+// ClosePeer closes every currently open connection belonging to any of peerIPs
+// and returns the number of connections closed.
+func (s *Server) ClosePeer(peerIPs ...string) int {
+	targets := make(map[string]bool, len(peerIPs))
+	for _, ip := range peerIPs {
+		if norm := normalizePeer(ip); norm != "" {
+			targets[norm] = true
+		}
+	}
+	if len(targets) == 0 {
+		return 0
+	}
+	s.mu.Lock()
+	var open []net.Conn
+	for c, peer := range s.conns {
+		if targets[peer] {
+			open = append(open, c)
+		}
+	}
+	s.mu.Unlock()
+	for _, c := range open {
+		c.Close()
+	}
+	return len(open)
 }
 
 func (s *Server) untrack(c net.Conn) {
@@ -199,16 +237,40 @@ func storeMaxNano(dst *atomic.Int64, ns int64) {
 	}
 }
 
-func (s *Server) beginTunnel(peer, host string) (*peerEntry, *hostEntry) {
-	peerIP := normalizePeer(peer)
-	targetHost := normalizeHost(host)
-	nowNs := s.now().UnixNano()
+func ensureHostLocked(hosts *map[string]*hostEntry, targetHost string, limit int, nowNs int64) *hostEntry {
+	if targetHost == "" {
+		return nil
+	}
+	if *hosts == nil {
+		*hosts = map[string]*hostEntry{}
+	}
+	he := (*hosts)[targetHost]
+	if he == nil {
+		if len(*hosts) >= limit {
+			var victim string
+			var victimTs int64
+			for k, v := range *hosts {
+				if v.activeConns != 0 {
+					continue
+				}
+				ts := v.lastSeenNano.Load()
+				if victim == "" || ts < victimTs {
+					victim, victimTs = k, ts
+				}
+			}
+			if victim != "" {
+				delete(*hosts, victim)
+			}
+		}
+		if len(*hosts) < limit {
+			he = &hostEntry{host: targetHost}
+			(*hosts)[targetHost] = he
+		}
+	}
+	return he
+}
 
-	s.mu.Lock()
-	s.activeConns++
-	s.totalConns++
-	storeMaxNano(&s.lastActivityNano, nowNs)
-
+func (s *Server) ensurePeerLocked(peerIP string, nowNs int64) *peerEntry {
 	if s.peers == nil {
 		s.peers = map[string]*peerEntry{}
 	}
@@ -221,7 +283,7 @@ func (s *Server) beginTunnel(peer, host string) (*peerEntry, *hostEntry) {
 				if v.activeConns != 0 {
 					continue
 				}
-				ts := v.lastSeenNano.Load()
+				ts := max(v.lastSeenNano.Load(), v.lastBlockedNano.Load())
 				if victim == "" || ts < victimTs {
 					victim, victimTs = k, ts
 				}
@@ -231,58 +293,73 @@ func (s *Server) beginTunnel(peer, host string) (*peerEntry, *hostEntry) {
 			}
 		}
 		if len(s.peers) < maxTrackedPeers {
-			pe = &peerEntry{ip: peerIP}
+			pe = &peerEntry{ip: peerIP, firstSeenNano: nowNs}
 			s.peers[peerIP] = pe
 		}
 	}
-	if pe != nil {
-		pe.activeConns++
-		pe.totalConns++
-		pe.lastTarget = targetHost
-		storeMaxNano(&pe.lastSeenNano, nowNs)
+	if pe != nil && pe.firstSeenNano == 0 {
+		pe.firstSeenNano = nowNs
 	}
+	return pe
+}
 
-	var he *hostEntry
-	if targetHost != "" {
-		if s.hosts == nil {
-			s.hosts = map[string]*hostEntry{}
-		}
-		he = s.hosts[targetHost]
-		if he == nil {
-			if len(s.hosts) >= maxTrackedHosts {
-				var victim string
-				var victimTs int64
-				for k, v := range s.hosts {
-					if v.activeConns != 0 {
-						continue
-					}
-					ts := v.lastSeenNano.Load()
-					if victim == "" || ts < victimTs {
-						victim, victimTs = k, ts
-					}
-				}
-				if victim != "" {
-					delete(s.hosts, victim)
-				}
-			}
-			if len(s.hosts) < maxTrackedHosts {
-				he = &hostEntry{host: targetHost}
-				s.hosts[targetHost] = he
-			}
-		}
-		if he != nil {
-			he.activeConns++
-			he.totalConns++
-			storeMaxNano(&he.lastSeenNano, nowNs)
+func (s *Server) recordBlocked(peerIP, host string) {
+	normPeer := normalizePeer(peerIP)
+	targetHost := normalizeHost(host)
+	nowNs := s.now().UnixNano()
+
+	s.mu.Lock()
+	pe := s.ensurePeerLocked(normPeer, nowNs)
+	if pe != nil {
+		pe.blockedConns++
+		storeMaxNano(&pe.lastBlockedNano, nowNs)
+		if targetHost != "" {
+			pe.lastTarget = targetHost
 		}
 	}
 	s.mu.Unlock()
 
 	s.notifyChange()
-	return pe, he
 }
 
-func (s *Server) endTunnel(pe *peerEntry, he *hostEntry) {
+func (s *Server) beginTunnel(peer, host string) (*peerEntry, *hostEntry, *hostEntry) {
+	peerIP := normalizePeer(peer)
+	targetHost := normalizeHost(host)
+	nowNs := s.now().UnixNano()
+
+	s.mu.Lock()
+	s.activeConns++
+	s.totalConns++
+	storeMaxNano(&s.lastActivityNano, nowNs)
+
+	pe := s.ensurePeerLocked(peerIP, nowNs)
+	var phe *hostEntry
+	if pe != nil {
+		pe.activeConns++
+		pe.totalConns++
+		pe.lastTarget = targetHost
+		storeMaxNano(&pe.lastSeenNano, nowNs)
+		phe = ensureHostLocked(&pe.hosts, targetHost, maxPeerHosts, nowNs)
+		if phe != nil {
+			phe.activeConns++
+			phe.totalConns++
+			storeMaxNano(&phe.lastSeenNano, nowNs)
+		}
+	}
+
+	he := ensureHostLocked(&s.hosts, targetHost, maxTrackedHosts, nowNs)
+	if he != nil {
+		he.activeConns++
+		he.totalConns++
+		storeMaxNano(&he.lastSeenNano, nowNs)
+	}
+	s.mu.Unlock()
+
+	s.notifyChange()
+	return pe, he, phe
+}
+
+func (s *Server) endTunnel(pe *peerEntry, he, phe *hostEntry) {
 	nowNs := s.now().UnixNano()
 
 	s.mu.Lock()
@@ -302,9 +379,28 @@ func (s *Server) endTunnel(pe *peerEntry, he *hostEntry) {
 		}
 		storeMaxNano(&he.lastSeenNano, nowNs)
 	}
+	if phe != nil {
+		if phe.activeConns > 0 {
+			phe.activeConns--
+		}
+		storeMaxNano(&phe.lastSeenNano, nowNs)
+	}
 	s.mu.Unlock()
 
 	s.notifyChange()
+}
+
+func sortHostStats(hosts []HostStats) {
+	sort.Slice(hosts, func(i, j int) bool {
+		a, b := hosts[i], hosts[j]
+		if a.ActiveConns != b.ActiveConns {
+			return a.ActiveConns > b.ActiveConns
+		}
+		if !a.LastSeen.Equal(b.LastSeen) {
+			return a.LastSeen.After(b.LastSeen)
+		}
+		return a.Host < b.Host
+	})
 }
 
 // Stats returns a snapshot of the proxy's tunnel activity.
@@ -323,15 +419,37 @@ func (s *Server) Stats() Stats {
 		st.Peers = make([]PeerStats, 0, len(s.peers))
 		for _, p := range s.peers {
 			ps := PeerStats{
-				IP:          p.ip,
-				ActiveConns: p.activeConns,
-				TotalConns:  p.totalConns,
-				BytesUp:     p.bytesUp.Load(),
-				BytesDown:   p.bytesDown.Load(),
-				LastTarget:  p.lastTarget,
+				IP:           p.ip,
+				ActiveConns:  p.activeConns,
+				TotalConns:   p.totalConns,
+				BlockedConns: p.blockedConns,
+				BytesUp:      p.bytesUp.Load(),
+				BytesDown:    p.bytesDown.Load(),
+				LastTarget:   p.lastTarget,
+			}
+			if p.firstSeenNano > 0 {
+				ps.FirstSeen = time.Unix(0, p.firstSeenNano)
 			}
 			if ns := p.lastSeenNano.Load(); ns > 0 {
 				ps.LastSeen = time.Unix(0, ns)
+			}
+			if ns := p.lastBlockedNano.Load(); ns > 0 {
+				ps.LastBlocked = time.Unix(0, ns)
+			}
+			if len(p.hosts) > 0 {
+				ps.Hosts = make([]HostStats, 0, len(p.hosts))
+				for _, h := range p.hosts {
+					hs := HostStats{
+						Host:        h.host,
+						ActiveConns: h.activeConns,
+						TotalConns:  h.totalConns,
+					}
+					if ns := h.lastSeenNano.Load(); ns > 0 {
+						hs.LastSeen = time.Unix(0, ns)
+					}
+					ps.Hosts = append(ps.Hosts, hs)
+				}
+				sortHostStats(ps.Hosts)
 			}
 			st.Peers = append(st.Peers, ps)
 		}
@@ -365,7 +483,7 @@ type countingReader struct {
 	now    func() time.Time
 	global *atomic.Int64
 	peer   *atomic.Int64
-	lasts  [3]*atomic.Int64
+	lasts  [4]*atomic.Int64
 }
 
 func (cr *countingReader) Read(p []byte) (int, error) {
@@ -408,7 +526,7 @@ func (s *Server) Serve(l net.Listener) error {
 			continue
 		}
 		delay = 0
-		if !s.track(c) {
+		if !s.track(c, normalizePeer(peerHost(c))) {
 			s.logf("proxy: %s refused: server is off", peerHost(c))
 			c.Close()
 			continue
@@ -506,6 +624,15 @@ func (s *Server) handle(c net.Conn) {
 		return
 	}
 
+	normPeer := normalizePeer(peer)
+	if s.AllowPeer != nil && !s.AllowPeer(normPeer) {
+		s.recordBlocked(normPeer, host)
+		s.logf("proxy: %s CONNECT %s -> 403 peer blocked", peer, req.Host)
+		reply(c, http.StatusForbidden)
+		c.Close()
+		return
+	}
+
 	ctx, cancel := context.WithTimeout(context.Background(), DialTimeout)
 	defer cancel()
 
@@ -556,10 +683,10 @@ func (s *Server) handle(c net.Conn) {
 		up.Close()
 		return
 	}
-	pe, he := s.beginTunnel(peer, host)
-	defer s.endTunnel(pe, he)
+	pe, he, phe := s.beginTunnel(peer, host)
+	defer s.endTunnel(pe, he, phe)
 
-	var peerUp, peerDown, peerLast, hostLast *atomic.Int64
+	var peerUp, peerDown, peerLast, hostLast, peerHostLast *atomic.Int64
 	if pe != nil {
 		peerUp = &pe.bytesUp
 		peerDown = &pe.bytesDown
@@ -568,7 +695,10 @@ func (s *Server) handle(c net.Conn) {
 	if he != nil {
 		hostLast = &he.lastSeenNano
 	}
-	lasts := [3]*atomic.Int64{&s.lastActivityNano, peerLast, hostLast}
+	if phe != nil {
+		peerHostLast = &phe.lastSeenNano
+	}
+	lasts := [4]*atomic.Int64{&s.lastActivityNano, peerLast, hostLast, peerHostLast}
 	upReader := &countingReader{r: br, now: s.now, global: &s.bytesUp, peer: peerUp, lasts: lasts}
 	downReader := &countingReader{r: up, now: s.now, global: &s.bytesDown, peer: peerDown, lasts: lasts}
 

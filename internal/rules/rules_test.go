@@ -256,4 +256,12 @@ func TestWrappersSmoke(t *testing.T) {
 		HandoverServe == 0 && HandoverBootstrap == 1 && HandoverBootoutThenBootstrap == 2)
 	check("state codes", TSOther == 0 && TSRunning == 1 && TSNeedsLogin == 2 && TSNeedsMachineAuth == 3 &&
 		TSStarting == 4 && TSStopped == 5 && StatusOff == 100)
+	check("client ACL codes", ClientOffline == 0 && ClientOnline == 1 && ClientRecent == 2 && ClientActive == 3 && ClientBlocked == 4)
+	check("ServerPeerAllowed", ServerPeerAllowed(ModeOn, false) && !ServerPeerAllowed(ModeOn, true) && !ServerPeerAllowed(ModeOff, false))
+	check("ServerClientState", ServerClientState(true, 1, true, true) == ClientBlocked &&
+		ServerClientState(false, 2, false, false) == ClientActive &&
+		ServerClientState(false, 0, true, false) == ClientRecent &&
+		ServerClientState(false, 0, false, true) == ClientOnline &&
+		ServerClientState(false, 0, false, false) == ClientOffline)
+	check("ServerShowUnblockAll", !ServerShowUnblockAll(0) && ServerShowUnblockAll(1))
 }

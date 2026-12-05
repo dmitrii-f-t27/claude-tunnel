@@ -9,7 +9,9 @@ import (
 	"strings"
 	"time"
 
+	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/geoip"
 	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
@@ -65,27 +67,36 @@ var clientToggles = []struct {
 
 // Server menu actions.
 const (
-	srvActDisable = iota
-	srvActEnable  // hidden while the server is on
+	srvActUnblockAll = iota // hidden unless at least one client is blocked
+	srvActDisable
+	srvActEnable // hidden while the server is on
 	srvActQuit
 )
 
 // Server menu status lines.
 const (
 	srvLineStatus = iota
+	srvLineExit
 	srvLineAddr
 	srvLineTunnel
 	srvLineTargets
 	srvLineClientsHdr
-	srvLineClient0
-	srvLineClient1
-	srvLineClient2
-	srvLineClient3
-	srvLineClient4
-	srvLineClient5
-	srvLineClientMore
 	srvNumLines
-	srvMaxClients = srvLineClientMore - srvLineClient0
+)
+
+// Server per-IP submenu constants.
+const (
+	srvMaxClientSlots = 16
+	srvSubLines       = 7
+)
+
+// Server per-IP submenu actions.
+const (
+	srvSubActToggleBlock = iota
+	srvSubActDisconnect
+	srvSubActLabel
+	srvSubActCopy
+	srvSubNumActions
 )
 
 const (
@@ -256,28 +267,50 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyRepo
 	}
 }
 
-// serverSpec is the server menu. Order must match the srvAct* constants.
+// serverSpec is the server menu. Order must match the srvAct* and srvSubAct* constants.
 // "Выключить" stops serving and "Включить" serves again; the tailnet node
 // stays up. "Выход" unloads the server's launchd job and exits, so launchd
 // does not start it again until the next login.
-func serverSpec(disable, enable, quit func()) ui.Spec {
+func serverSpec(subAction func(slot, act int), unblockAll, disable, enable, quit func()) ui.Spec {
 	return ui.Spec{
 		Title: "CTS …",
 		Lines: []string{
 			"Статус: запуск…",
+			"",
 			"Адрес в tailnet: —",
 			"Туннель: ожидание (нет подключений)",
 			"",
 			"Клиенты: нет",
-			"",
-			"",
-			"",
-			"",
-			"",
-			"",
-			"",
 		},
+		SubMenus: ui.SubMenuSpec{
+			Slots:        srvMaxClientSlots,
+			LinesPerSlot: srvSubLines,
+			Actions: []ui.SubMenuAction{
+				{Title: "⛔ Отключить доступ (заблокировать)", Fn: func(slot int) {
+					if subAction != nil {
+						subAction(slot, srvSubActToggleBlock)
+					}
+				}},
+				{Title: "🔄 Разорвать текущие соединения", Fn: func(slot int) {
+					if subAction != nil {
+						subAction(slot, srvSubActDisconnect)
+					}
+				}},
+				{Title: "✏️ Задать имя (метку)…", Fn: func(slot int) {
+					if subAction != nil {
+						subAction(slot, srvSubActLabel)
+					}
+				}},
+				{Title: "📋 Скопировать данные клиента", Fn: func(slot int) {
+					if subAction != nil {
+						subAction(slot, srvSubActCopy)
+					}
+				}},
+			},
+		},
+		SubMenusOverflow: true,
 		Actions: []ui.Action{
+			{Title: "Разрешить всех отключённых", Fn: unblockAll, Hidden: true},
 			{Title: "Выключить", Fn: disable},
 			{Title: "Включить", Fn: enable, Hidden: true},
 			{Title: "Выход", Fn: quit},
@@ -286,35 +319,61 @@ func serverSpec(disable, enable, quit func()) ui.Spec {
 }
 
 type serverState struct {
-	Mode  uint32
-	State string
-	IPs   string
-	Err   error
-	Peers []tsn.PeerInfo
-	Stats proxy.Stats
-	Now   time.Time
+	Mode    uint32
+	State   string
+	IPs     string
+	Err     error
+	Peers   []tsn.PeerInfo
+	Stats   proxy.Stats
+	ACL     map[string]clientacl.Entry
+	Geo     map[string]geoip.Info
+	SelfGeo *geoip.Info
+	Now     time.Time
 }
 
 type serverMenuView struct {
-	Title        string
-	Icon         ui.Icon
-	Lines        [srvNumLines]string
-	LoginVisible bool
+	Title          string
+	Icon           ui.Icon
+	Lines          [srvNumLines]string
+	LoginVisible   bool
+	SubMenus       [srvMaxClientSlots]ui.SubMenuView
+	Overflow       string
+	ShowUnblockAll bool
+	SlotIPs        [srvMaxClientSlots]string
+	SlotAllIPs     [srvMaxClientSlots][]string
+	SlotLabels     [srvMaxClientSlots]string
+	SlotBlocked    [srvMaxClientSlots]bool
+	SlotCards      [srvMaxClientSlots]string
 }
 
 type clientRow struct {
-	name          string
-	ip            string
-	online        bool
-	activeConns   int
-	recent        bool
-	totalConns    uint64
-	bytesUp       int64
-	bytesDown     int64
-	lastSeen      time.Time
-	lastHandshake time.Time
-	curAddr       string
-	relay         string
+	name              string
+	ip                string
+	allIPs            []string
+	os                string
+	userName          string
+	userLogin         string
+	online            bool
+	activeConns       int
+	recent            bool
+	totalConns        uint64
+	blockedConns      uint64
+	bytesUp           int64
+	bytesDown         int64
+	firstSeen         time.Time
+	lastSeen          time.Time
+	lastBlocked       time.Time
+	lastHandshake     time.Time
+	tailscaleLastSeen time.Time
+	curAddr           string
+	relay             string
+	publicIP          string
+	geo               *geoip.Info
+	geoPending        bool
+	blocked           bool
+	label             string
+	hosts             []proxy.HostStats
+	stateCode         uint32
 }
 
 func peerDisplayName(p tsn.PeerInfo, fallbackIP string) string {
@@ -345,81 +404,287 @@ func peerPrimaryIP(p tsn.PeerInfo) string {
 	return first
 }
 
-func correlateClients(peers []tsn.PeerInfo, statsPeers []proxy.PeerStats, now time.Time) []clientRow {
+func normalizeMenuIP(raw string) string {
+	s := strings.TrimSpace(raw)
+	if a, err := netip.ParseAddr(s); err == nil {
+		return a.Unmap().String()
+	}
+	return s
+}
+
+func uniqueIPs(lists ...[]string) []string {
+	seen := make(map[string]struct{})
+	var out []string
+	for _, list := range lists {
+		for _, raw := range list {
+			n := normalizeMenuIP(raw)
+			if n == "" {
+				continue
+			}
+			if _, ok := seen[n]; ok {
+				continue
+			}
+			seen[n] = struct{}{}
+			out = append(out, n)
+		}
+	}
+	return out
+}
+
+func resolveClientGeo(p tsn.PeerInfo, publicIP string, geo map[string]geoip.Info) (*geoip.Info, bool) {
+	if publicIP != "" && geo != nil {
+		if g, ok := geo[publicIP]; ok {
+			cp := g
+			return &cp, false
+		}
+	}
+	geoPending := publicIP != ""
+	if p.LocationCountryCode != "" || p.LocationCountry != "" || p.LocationCity != "" {
+		cc := strings.ToUpper(strings.TrimSpace(p.LocationCountryCode))
+		country := geoip.CountryRU(cc)
+		if country == "" {
+			country = p.LocationCountry
+		}
+		return &geoip.Info{
+			IP:          publicIP,
+			CountryCode: cc,
+			CountryName: country,
+			Flag:        geoip.Flag(cc),
+			City:        p.LocationCity,
+			Source:      "tailscale",
+		}, geoPending
+	}
+	if p.Relay != "" {
+		if d, ok := geoip.DERPLocation(p.Relay); ok {
+			return &d, geoPending
+		}
+	}
+	return nil, geoPending
+}
+
+func mergeHostLists(lists ...[]proxy.HostStats) []proxy.HostStats {
+	merged := make(map[string]proxy.HostStats)
+	for _, list := range lists {
+		for _, hs := range list {
+			cur, ok := merged[hs.Host]
+			if !ok {
+				merged[hs.Host] = hs
+				continue
+			}
+			cur.ActiveConns += hs.ActiveConns
+			cur.TotalConns += hs.TotalConns
+			if hs.LastSeen.After(cur.LastSeen) {
+				cur.LastSeen = hs.LastSeen
+			}
+			merged[hs.Host] = cur
+		}
+	}
+	if len(merged) == 0 {
+		return nil
+	}
+	out := make([]proxy.HostStats, 0, len(merged))
+	for _, hs := range merged {
+		out = append(out, hs)
+	}
+	sort.Slice(out, func(i, j int) bool {
+		a, b := out[i], out[j]
+		if a.ActiveConns != b.ActiveConns {
+			return a.ActiveConns > b.ActiveConns
+		}
+		if !a.LastSeen.Equal(b.LastSeen) {
+			return a.LastSeen.After(b.LastSeen)
+		}
+		return a.Host < b.Host
+	})
+	return out
+}
+
+func mergePeerStatsIntoRow(row *clientRow, ps proxy.PeerStats) {
+	row.activeConns += ps.ActiveConns
+	row.totalConns += ps.TotalConns
+	row.blockedConns += ps.BlockedConns
+	row.bytesUp += ps.BytesUp
+	row.bytesDown += ps.BytesDown
+	if !ps.FirstSeen.IsZero() && (row.firstSeen.IsZero() || ps.FirstSeen.Before(row.firstSeen)) {
+		row.firstSeen = ps.FirstSeen
+	}
+	if ps.LastSeen.After(row.lastSeen) {
+		row.lastSeen = ps.LastSeen
+	}
+	if ps.LastBlocked.After(row.lastBlocked) {
+		row.lastBlocked = ps.LastBlocked
+	}
+	if len(ps.Hosts) > 0 {
+		row.hosts = mergeHostLists(row.hosts, ps.Hosts)
+	}
+}
+
+func clientSortTier(c clientRow) int {
+	switch c.stateCode {
+	case rules.ClientActive:
+		return 0
+	case rules.ClientRecent:
+		return 1
+	case rules.ClientBlocked:
+		return 2
+	case rules.ClientOnline:
+		return 3
+	default:
+		if c.totalConns > 0 || c.blockedConns > 0 || c.label != "" || strings.HasPrefix(c.name, config.ClientHostname) {
+			return 4
+		}
+		return 5
+	}
+}
+
+func correlateClients(peers []tsn.PeerInfo, statsPeers []proxy.PeerStats, acl map[string]clientacl.Entry, geo map[string]geoip.Info, now time.Time) []clientRow {
 	byIP := make(map[string]proxy.PeerStats, len(statsPeers))
 	for _, ps := range statsPeers {
-		ip := ps.IP
-		if a, err := netip.ParseAddr(ip); err == nil {
-			ip = a.Unmap().String()
-		}
-		byIP[ip] = ps
+		byIP[normalizeMenuIP(ps.IP)] = ps
 	}
-	matched := make(map[string]bool, len(statsPeers))
-	rows := make([]clientRow, 0, len(peers)+len(statsPeers))
+	matchedStats := make(map[string]bool, len(statsPeers))
+	matchedACL := make(map[string]bool, len(acl))
+	rows := make([]clientRow, 0, len(peers)+len(statsPeers)+len(acl))
 
 	for _, p := range peers {
 		ip := peerPrimaryIP(p)
-		row := clientRow{
-			name:          peerDisplayName(p, ip),
-			ip:            ip,
-			online:        p.Online,
-			lastHandshake: p.LastHandshake,
-			curAddr:       p.CurAddr,
-			relay:         p.Relay,
-		}
+		var ipStrs []string
 		for _, a := range p.IPs {
-			norm := a.Unmap().String()
-			if ps, ok := byIP[norm]; ok && !matched[norm] {
-				matched[norm] = true
-				row.activeConns += ps.ActiveConns
-				row.totalConns += ps.TotalConns
-				row.bytesUp += ps.BytesUp
-				row.bytesDown += ps.BytesDown
-				if ps.LastSeen.After(row.lastSeen) {
-					row.lastSeen = ps.LastSeen
+			ipStrs = append(ipStrs, a.Unmap().String())
+		}
+		pubIP := geoip.ExtractPublicIP(p.CurAddr, p.Addrs)
+		geoInfo, geoPending := resolveClientGeo(p, pubIP, geo)
+		row := clientRow{
+			name:              peerDisplayName(p, ip),
+			ip:                ip,
+			allIPs:            uniqueIPs([]string{ip}, ipStrs),
+			os:                p.OS,
+			userName:          p.UserName,
+			userLogin:         p.UserLogin,
+			online:            p.Online,
+			lastHandshake:     p.LastHandshake,
+			tailscaleLastSeen: p.LastSeen,
+			curAddr:           p.CurAddr,
+			relay:             p.Relay,
+			publicIP:          pubIP,
+			geo:               geoInfo,
+			geoPending:        geoPending,
+		}
+		for _, cand := range row.allIPs {
+			if ps, ok := byIP[cand]; ok && !matchedStats[cand] {
+				matchedStats[cand] = true
+				mergePeerStatsIntoRow(&row, ps)
+			}
+			if ae, ok := acl[cand]; ok && !matchedACL[cand] {
+				matchedACL[cand] = true
+				if ae.Blocked {
+					row.blocked = true
+				}
+				if row.label == "" && ae.Label != "" {
+					row.label = ae.Label
+				}
+				row.allIPs = uniqueIPs(row.allIPs, []string{ae.IP}, ae.ExtraIPs)
+			}
+		}
+		// Fallback check if an ACL entry references one of row.allIPs via ExtraIPs.
+		if !row.blocked || row.label == "" {
+			ipSet := make(map[string]bool, len(row.allIPs))
+			for _, x := range row.allIPs {
+				ipSet[x] = true
+			}
+			for k, ae := range acl {
+				if matchedACL[k] {
+					continue
+				}
+				hit := ipSet[normalizeMenuIP(ae.IP)]
+				if !hit {
+					for _, ex := range ae.ExtraIPs {
+						if ipSet[normalizeMenuIP(ex)] {
+							hit = true
+							break
+						}
+					}
+				}
+				if hit {
+					matchedACL[k] = true
+					if ae.Blocked {
+						row.blocked = true
+					}
+					if row.label == "" && ae.Label != "" {
+						row.label = ae.Label
+					}
+					row.allIPs = uniqueIPs(row.allIPs, []string{ae.IP}, ae.ExtraIPs)
 				}
 			}
 		}
 		row.recent = row.activeConns == 0 && !row.lastSeen.IsZero() &&
 			rules.ServerProxyActive(0, true, elapsedSec(now, row.lastSeen))
+		row.stateCode = rules.ServerClientState(row.blocked, uint32(row.activeConns), row.recent, row.online)
 		rows = append(rows, row)
 	}
 
 	for _, ps := range statsPeers {
-		ip := ps.IP
-		if a, err := netip.ParseAddr(ip); err == nil {
-			ip = a.Unmap().String()
-		}
-		if matched[ip] {
+		ip := normalizeMenuIP(ps.IP)
+		if matchedStats[ip] {
 			continue
 		}
-		matched[ip] = true
-		rows = append(rows, clientRow{
-			name:        ip,
-			ip:          ip,
-			activeConns: ps.ActiveConns,
-			recent:      ps.ActiveConns == 0 && !ps.LastSeen.IsZero() && rules.ServerProxyActive(0, true, elapsedSec(now, ps.LastSeen)),
-			totalConns:  ps.TotalConns,
-			bytesUp:     ps.BytesUp,
-			bytesDown:   ps.BytesDown,
-			lastSeen:    ps.LastSeen,
-		})
+		matchedStats[ip] = true
+		row := clientRow{
+			name:   ip,
+			ip:     ip,
+			allIPs: []string{ip},
+		}
+		mergePeerStatsIntoRow(&row, ps)
+		if ae, ok := acl[ip]; ok && !matchedACL[ip] {
+			matchedACL[ip] = true
+			row.blocked = ae.Blocked
+			row.label = ae.Label
+			row.allIPs = uniqueIPs(row.allIPs, []string{ae.IP}, ae.ExtraIPs)
+		}
+		row.recent = row.activeConns == 0 && !row.lastSeen.IsZero() &&
+			rules.ServerProxyActive(0, true, elapsedSec(now, row.lastSeen))
+		row.stateCode = rules.ServerClientState(row.blocked, uint32(row.activeConns), row.recent, false)
+		rows = append(rows, row)
+	}
+
+	for k, ae := range acl {
+		if matchedACL[k] {
+			continue
+		}
+		matchedACL[k] = true
+		ip := normalizeMenuIP(ae.IP)
+		if ip == "" {
+			ip = normalizeMenuIP(k)
+		}
+		if ip == "" {
+			continue
+		}
+		row := clientRow{
+			name:      ip,
+			ip:        ip,
+			allIPs:    uniqueIPs([]string{ip}, ae.ExtraIPs),
+			blocked:   ae.Blocked,
+			label:     ae.Label,
+			stateCode: rules.ServerClientState(ae.Blocked, 0, false, false),
+		}
+		rows = append(rows, row)
 	}
 
 	sort.Slice(rows, func(i, j int) bool {
 		a, b := rows[i], rows[j]
-		aHasActive, bHasActive := a.activeConns > 0, b.activeConns > 0
-		if aHasActive != bHasActive {
-			return aHasActive
+		ta, tb := clientSortTier(a), clientSortTier(b)
+		if ta != tb {
+			return ta < tb
 		}
-		if a.activeConns != b.activeConns {
+		if a.stateCode == rules.ClientActive && a.activeConns != b.activeConns {
 			return a.activeConns > b.activeConns
 		}
-		if a.recent != b.recent {
-			return a.recent
-		}
-		if a.online != b.online {
-			return a.online
+		if a.stateCode == rules.ClientOnline {
+			aPri := a.totalConns > 0 || strings.HasPrefix(a.name, config.ClientHostname)
+			bPri := b.totalConns > 0 || strings.HasPrefix(b.name, config.ClientHostname)
+			if aPri != bPri {
+				return aPri
+			}
 		}
 		aHasTotal, bHasTotal := a.totalConns > 0, b.totalConns > 0
 		if aHasTotal != bHasTotal {
@@ -427,6 +692,9 @@ func correlateClients(peers []tsn.PeerInfo, statsPeers []proxy.PeerStats, now ti
 		}
 		if aHasTotal && !a.lastSeen.Equal(b.lastSeen) {
 			return a.lastSeen.After(b.lastSeen)
+		}
+		if !a.lastBlocked.Equal(b.lastBlocked) {
+			return a.lastBlocked.After(b.lastBlocked)
 		}
 		if !a.lastHandshake.Equal(b.lastHandshake) {
 			return a.lastHandshake.After(b.lastHandshake)
@@ -439,47 +707,254 @@ func correlateClients(peers []tsn.PeerInfo, statsPeers []proxy.PeerStats, now ti
 	return rows
 }
 
-func formatClientRow(c clientRow) string {
-	var b strings.Builder
-	b.WriteString("  • ")
-	b.WriteString(c.name)
-	if c.ip != "" && c.name != c.ip {
-		b.WriteString(" (")
-		b.WriteString(c.ip)
-		b.WriteString(")")
+func formatLocationPart(flag, first, second string) string {
+	var parts []string
+	if first != "" {
+		parts = append(parts, first)
 	}
-	b.WriteString(" — ")
-	switch {
-	case c.activeConns > 0:
-		fmt.Fprintf(&b, "активен, %d соед.", c.activeConns)
-	case c.recent:
-		b.WriteString("активен недавно")
-	case c.online:
-		b.WriteString("в сети")
-	default:
-		b.WriteString("не в сети")
+	if second != "" && second != first {
+		parts = append(parts, second)
 	}
+	text := strings.Join(parts, ", ")
+	if flag != "" && text != "" {
+		return flag + " " + text
+	}
+	if text != "" {
+		return text
+	}
+	return flag
+}
 
-	if c.online || c.activeConns > 0 || c.recent {
-		if c.curAddr != "" {
-			b.WriteString(", напрямую")
-		} else if c.relay != "" {
-			b.WriteString(", relay ")
-			b.WriteString(c.relay)
+func formatCountryShort(c clientRow) string {
+	if c.geo != nil {
+		name := c.geo.CountryName
+		if name == "" {
+			name = c.geo.CountryCode
+		}
+		if c.geo.Flag != "" && name != "" {
+			return c.geo.Flag + " " + name
+		}
+		return name
+	}
+	if c.geoPending {
+		return "…"
+	}
+	return ""
+}
+
+func formatClientParentTitle(c clientRow) string {
+	badge := "⚫"
+	switch c.stateCode {
+	case rules.ClientActive, rules.ClientRecent:
+		badge = "🟢"
+	case rules.ClientBlocked:
+		badge = "⛔"
+	case rules.ClientOnline:
+		badge = "⚪"
+	}
+	head := badge + " " + c.ip
+	if c.label != "" {
+		head += " (" + c.label + ")"
+	}
+	loc := formatCountryShort(c)
+	prefix := head + " — "
+	if loc != "" {
+		prefix += loc + " · "
+	}
+	switch c.stateCode {
+	case rules.ClientActive:
+		return fmt.Sprintf("%sактивен (%d соед., %s)", prefix, c.activeConns, formatBytes(c.bytesUp+c.bytesDown))
+	case rules.ClientRecent:
+		return fmt.Sprintf("%sнедавно (%s)", prefix, formatBytes(c.bytesUp+c.bytesDown))
+	case rules.ClientBlocked:
+		return prefix + "ОТКЛЮЧЁН"
+	case rules.ClientOnline:
+		if c.label == "" && c.name != "" && c.name != c.ip {
+			return prefix + c.name + " · в сети"
+		}
+		return prefix + "в сети"
+	default:
+		return prefix + "не в сети"
+	}
+}
+
+func formatClientWho(c clientRow) string {
+	var parts []string
+	if c.label != "" {
+		parts = append(parts, "«"+c.label+"»")
+	}
+	if c.name != "" && c.name != c.ip {
+		parts = append(parts, c.name)
+	}
+	if c.os != "" {
+		parts = append(parts, c.os)
+	}
+	if c.userName != "" && c.userLogin != "" && c.userLogin != c.userName {
+		parts = append(parts, c.userName+" ("+c.userLogin+")")
+	} else if c.userName != "" {
+		parts = append(parts, c.userName)
+	} else if c.userLogin != "" {
+		parts = append(parts, c.userLogin)
+	}
+	if len(parts) == 0 {
+		return c.ip
+	}
+	return strings.Join(parts, " · ")
+}
+
+func formatClientWhere(c clientRow) string {
+	if c.geo != nil {
+		if c.geo.Source == "derp" {
+			loc := formatLocationPart(c.geo.Flag, c.geo.City, c.geo.CountryName)
+			return loc + " (через реле DERP " + c.relay + ")"
+		}
+		return formatLocationPart(c.geo.Flag, c.geo.CountryName, c.geo.City)
+	}
+	if c.geoPending {
+		return "определяется…"
+	}
+	return "неизвестно"
+}
+
+func formatClientLink(c clientRow) string {
+	var link string
+	switch {
+	case c.curAddr != "":
+		link = "напрямую P2P"
+	case c.relay != "":
+		link = "через реле DERP " + c.relay
+	case c.online:
+		link = "в сети (без трафика)"
+	default:
+		link = "не в сети"
+	}
+	var ipPart string
+	if c.publicIP != "" {
+		ipPart = c.publicIP
+		if c.geo != nil && c.geo.Org != "" {
+			ipPart += " (" + c.geo.Org + ")"
+		}
+	} else if c.relay != "" {
+		ipPart = "скрыт NAT"
+	}
+	if ipPart != "" {
+		return ipPart + " · " + link
+	}
+	return link
+}
+
+func formatClientTime(c clientRow) string {
+	var parts []string
+	if !c.firstSeen.IsZero() {
+		parts = append(parts, "первый "+c.firstSeen.Format("02.01 15:04"))
+	}
+	if !c.lastSeen.IsZero() {
+		parts = append(parts, "посл. "+c.lastSeen.Format("15:04:05"))
+	}
+	if !c.lastBlocked.IsZero() {
+		parts = append(parts, "блок. "+c.lastBlocked.Format("15:04:05"))
+	}
+	if c.lastSeen.IsZero() {
+		if !c.lastHandshake.IsZero() {
+			parts = append(parts, "рукопожатие "+c.lastHandshake.Format("15:04:05"))
+		} else if !c.tailscaleLastSeen.IsZero() {
+			parts = append(parts, "в сети "+c.tailscaleLastSeen.Format("02.01 15:04"))
 		}
 	}
-	if c.totalConns > 0 {
-		b.WriteString(", ")
-		b.WriteString(formatBytes(c.bytesUp + c.bytesDown))
+	if len(parts) == 0 {
+		return ""
 	}
-	if c.activeConns == 0 && !c.lastSeen.IsZero() {
-		b.WriteString(", посл. ")
-		b.WriteString(c.lastSeen.Format("15:04:05"))
-	} else if !c.online && c.totalConns == 0 && !c.lastHandshake.IsZero() {
-		b.WriteString(", был ")
-		b.WriteString(c.lastHandshake.Format("15:04"))
+	return "Время: " + strings.Join(parts, " · ")
+}
+
+func formatClientHostsLine(hosts []proxy.HostStats) string {
+	if len(hosts) == 0 {
+		return ""
 	}
-	return b.String()
+	limit := 4
+	if len(hosts) < limit {
+		limit = len(hosts)
+	}
+	names := make([]string, limit)
+	for i := 0; i < limit; i++ {
+		names[i] = hosts[i].Host
+	}
+	out := "Сайты клиента: " + strings.Join(names, ", ")
+	if len(hosts) > limit {
+		out += fmt.Sprintf(" (+%d)", len(hosts)-limit)
+	}
+	return out
+}
+
+func buildClientSubMenu(c clientRow) (ui.SubMenuView, string) {
+	var statusLine string
+	switch c.stateCode {
+	case rules.ClientActive:
+		statusLine = fmt.Sprintf("Статус: 🟢 Активен (открыто %d соед., всего %d)", c.activeConns, c.totalConns)
+	case rules.ClientRecent:
+		statusLine = fmt.Sprintf("Статус: 🟢 Активен недавно (всего %d соед.)", c.totalConns)
+	case rules.ClientBlocked:
+		statusLine = fmt.Sprintf("Статус: ⛔ Доступ отключён (отклонено попыток: %d)", c.blockedConns)
+	case rules.ClientOnline:
+		statusLine = "Статус: ⚪ В сети (ожидание)"
+	default:
+		statusLine = "Статус: ⚫ Не в сети"
+	}
+
+	trafficLine := "Трафик: нет переданных данных"
+	if c.totalConns > 0 || c.bytesUp > 0 || c.bytesDown > 0 {
+		trafficLine = fmt.Sprintf("Трафик: ↑ %s · ↓ %s (всего %s)",
+			formatBytes(c.bytesUp), formatBytes(c.bytesDown), formatBytes(c.bytesUp+c.bytesDown))
+	}
+
+	lines := []string{
+		statusLine,
+		"Кто: " + formatClientWho(c),
+		"Откуда: " + formatClientWhere(c),
+		"Внешний IP и связь: " + formatClientLink(c),
+		trafficLine,
+		formatClientTime(c),
+		formatClientHostsLine(c.hosts),
+	}
+
+	toggleTitle := "⛔ Отключить доступ (заблокировать)"
+	if c.blocked {
+		toggleTitle = "✅ Включить доступ (разрешить)"
+	}
+	labelTitle := "✏️ Задать имя (метку)…"
+	if c.label != "" {
+		labelTitle = fmt.Sprintf("✏️ Изменить имя («%s»)…", c.label)
+	}
+	actions := []ui.SubMenuActionView{
+		{Title: toggleTitle},
+		{Title: "🔄 Разорвать текущие соединения", Disabled: c.activeConns == 0},
+		{Title: labelTitle},
+		{Title: "📋 Скопировать данные клиента"},
+	}
+
+	var cardLines []string
+	cardLines = append(cardLines, "IP: "+c.ip)
+	if len(c.allIPs) > 1 {
+		var extra []string
+		for _, x := range c.allIPs {
+			if x != c.ip {
+				extra = append(extra, x)
+			}
+		}
+		if len(extra) > 0 {
+			cardLines = append(cardLines, "Доп. IP: "+strings.Join(extra, ", "))
+		}
+	}
+	for _, l := range lines {
+		if l != "" {
+			cardLines = append(cardLines, l)
+		}
+	}
+	return ui.SubMenuView{
+		Title:   formatClientParentTitle(c),
+		Lines:   lines,
+		Actions: actions,
+	}, strings.Join(cardLines, "\n")
 }
 
 func formatTargetsLine(hosts []proxy.HostStats) string {
@@ -604,6 +1079,14 @@ func serverView(s serverState) serverMenuView {
 	default:
 		v.Lines[srvLineStatus] = "Статус: " + ruState(s.State)
 	}
+	if s.SelfGeo != nil && s.SelfGeo.IP != "" {
+		loc := formatLocationPart(s.SelfGeo.Flag, s.SelfGeo.CountryName, s.SelfGeo.City)
+		if loc != "" {
+			v.Lines[srvLineExit] = "Выход сервера: " + s.SelfGeo.IP + " · " + loc
+		} else {
+			v.Lines[srvLineExit] = "Выход сервера: " + s.SelfGeo.IP
+		}
+	}
 	v.Lines[srvLineAddr] = "Адрес в tailnet: " + s.IPs
 
 	st := s.Stats
@@ -642,36 +1125,57 @@ func serverView(s serverState) serverMenuView {
 
 	v.Lines[srvLineTargets] = formatTargetsLine(st.Hosts)
 
-	clients := correlateClients(s.Peers, st.Peers, now)
+	clients := correlateClients(s.Peers, st.Peers, s.ACL, s.Geo, now)
+	blockedTotal := 0
+	for _, ae := range s.ACL {
+		if ae.Blocked {
+			blockedTotal++
+		}
+	}
 	if len(clients) == 0 {
 		v.Lines[srvLineClientsHdr] = "Клиенты: нет"
 	} else {
-		onlineCount, activeCount := 0, 0
+		onlineCount, activeCount, blockedCount := 0, 0, 0
 		for _, c := range clients {
 			if c.online {
 				onlineCount++
 			}
-			if c.activeConns > 0 || c.recent {
+			if c.stateCode == rules.ClientActive || c.stateCode == rules.ClientRecent {
 				activeCount++
 			}
+			if c.blocked {
+				blockedCount++
+			}
 		}
-		if activeCount > 0 {
-			v.Lines[srvLineClientsHdr] = fmt.Sprintf("Клиенты: %d (в сети %d, активны %d)", len(clients), onlineCount, activeCount)
-		} else {
-			v.Lines[srvLineClientsHdr] = fmt.Sprintf("Клиенты: %d (в сети %d)", len(clients), onlineCount)
+		if blockedCount > blockedTotal {
+			blockedTotal = blockedCount
 		}
+		hdr := fmt.Sprintf("Клиенты: %d (активны %d, в сети %d", len(clients), activeCount, onlineCount)
+		if blockedCount > 0 {
+			hdr += fmt.Sprintf(", откл. %d", blockedCount)
+		}
+		v.Lines[srvLineClientsHdr] = hdr + ") — наведите на IP:"
+
 		shown := len(clients)
-		if shown > srvMaxClients {
-			shown = srvMaxClients
+		if shown > srvMaxClientSlots {
+			shown = srvMaxClientSlots
 		}
 		for i := 0; i < shown; i++ {
-			v.Lines[srvLineClient0+i] = formatClientRow(clients[i])
+			c := clients[i]
+			sub, card := buildClientSubMenu(c)
+			v.SubMenus[i] = sub
+			v.SlotIPs[i] = c.ip
+			v.SlotAllIPs[i] = append([]string(nil), c.allIPs...)
+			v.SlotLabels[i] = c.label
+			v.SlotBlocked[i] = c.blocked
+			v.SlotCards[i] = card
 		}
-		if len(clients) > srvMaxClients {
-			v.Lines[srvLineClientMore] = fmt.Sprintf("  … и ещё %d", len(clients)-srvMaxClients)
+		if len(clients) > srvMaxClientSlots {
+			v.Overflow = fmt.Sprintf("  … и ещё %d клиентов", len(clients)-srvMaxClientSlots)
 		}
 	}
 
+	v.ShowUnblockAll = rules.ServerShowUnblockAll(uint32(blockedTotal))
 	v.LoginVisible = rules.ServerShowLogin(s.Mode, ts)
 	return v
 }

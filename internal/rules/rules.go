@@ -337,6 +337,12 @@ const (
 	HandoverServe                uint32 = C.SV_HO_SERVE
 	HandoverBootstrap            uint32 = C.SV_HO_BOOTSTRAP
 	HandoverBootoutThenBootstrap uint32 = C.SV_HO_BOOTOUT_THEN_BOOTSTRAP
+
+	ClientOffline uint32 = C.SV_CL_OFFLINE
+	ClientOnline  uint32 = C.SV_CL_ONLINE
+	ClientRecent  uint32 = C.SV_CL_RECENT
+	ClientActive  uint32 = C.SV_CL_ACTIVE
+	ClientBlocked uint32 = C.SV_CL_BLOCKED
 )
 
 // ServerNextMode is the mode after a menu action.
@@ -427,4 +433,19 @@ func ServerHandoverStep(jobLoaded, jobPIDIsSelf bool) uint32 {
 // ServerHandoverDone reports whether the hand-over to launchd is done.
 func ServerHandoverDone(bootstrapOK, jobRuns bool) bool {
 	return bool(C.sv_handover_done(C.bool(bootstrapOK), C.bool(jobRuns)))
+}
+
+// ServerPeerAllowed reports whether a peer is allowed to open new connections in mode.
+func ServerPeerAllowed(mode uint32, peerBlocked bool) bool {
+	return bool(C.sv_peer_allowed(C.uint32_t(mode), C.bool(peerBlocked)))
+}
+
+// ServerClientState returns the display state code for one client peer.
+func ServerClientState(blocked bool, openConns uint32, recent, online bool) uint32 {
+	return uint32(C.sv_client_state(C.bool(blocked), C.uint32_t(openConns), C.bool(recent), C.bool(online)))
+}
+
+// ServerShowUnblockAll reports whether the global unblock-all action is shown.
+func ServerShowUnblockAll(blockedCount uint32) bool {
+	return bool(C.sv_show_unblock_all(C.uint32_t(blockedCount)))
 }

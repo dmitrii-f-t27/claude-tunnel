@@ -44,7 +44,7 @@ The decisions of the app are written in t27 specs in `specs/`:
 | `proxy_rules.t27` | CONNECT verdicts (method, host, port 443, after resolve, after dial) and the address classes: which IPv4 and IPv6 addresses may be dialed; the listen port 8443 |
 | `pac_rules.t27` | the Claude domain list the PAC file is built from; a reference host rule that the tests use |
 | `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, menu title, line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision; the local ports 17890 and 17891 |
-| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done |
+| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done, plus per-client ACL verdicts (`sv_peer_allowed`, `sv_client_state`, `sv_show_unblock_all`) |
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
 `internal/rules/<spec>.h` and `internal/rules/SPECS.sha256`, and runs every spec's own
@@ -55,7 +55,7 @@ the rules. `specs/T27C_PIN` names the `t27c` the C was generated with.
 What stays in Go:
 
 - I/O and its ordering: tsnet, sockets, HTTP, the accept-retry backoff.
-- Text parsing and building: `networksetup`, `ioreg`, `netstat`/`ps` localhost socket process identification, plists, shell scripts, the report and its redaction, JSON settings, TOML/dotenv per-app configuration, and persistent `apps.json` bitmask state.
+- Text parsing and building: `networksetup`, `ioreg`, `netstat`/`ps` localhost socket process identification, plists, shell scripts, the report and its redaction, JSON settings, TOML/dotenv per-app configuration, persistent `apps.json` bitmask state, persistent `clients.json` per-client ACL/labels (`internal/clientacl`), async GeoIP & DERP fallback (`internal/geoip`), and `osascript` input prompt (`internal/ui`).
 - Peer lookup (`findServer`, `defaultServerPeer`) and the launchctl calls of the hand-over.
 - The Russian texts of the menus and dialogs.
 - The PAC JavaScript text, with its host rule, built from the t27 domain list.
@@ -87,7 +87,7 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.6.0 bash scripts/build.sh
+VERSION=0.7.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 ```
 
@@ -96,9 +96,9 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.6.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.7.0 bash scripts/build.sh
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.6.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.0.dmg
 ```
 
 The client is universal (arm64 and x86_64), the server arm64; both are signed ad hoc.
@@ -117,11 +117,16 @@ Client (`Claude: OK` / `Claude: НЕТ`):
 
 Server (`CTS` with checkmark icon / `CTS ✗` / `CTS выкл`). The checkmark icon lights up green
 on active tunnel traffic (and stays green for 75 s after the last activity), and the menu
-shows active connections, traffic totals, target hosts, and connected tailnet clients. Opening
+shows the server exit IP/country, active connections, traffic totals, target hosts, and
+per-IP tailnet client items with hover submenus. Each client submenu displays status, identity,
+GeoIP/DERP country & city, public IP/ASN & link mode, per-peer traffic & sites, and offers
+instant dual-stack block/unblock (`clients.json`, closing open sockets immediately), active
+connection disconnect, custom label prompt, and card copy. Opening
 the program (Finder, an alias, `open`) hands it to launchd: it writes its LaunchAgent for its
 current path, loads it and exits, and the launchd job serves. Opened again while it runs, it
 only shows a notice. It refuses to run from the mounted image or a translocated path.
 
+- «Разрешить всех отключённых» — shown when at least one client is blocked; unblocks all while keeping labels.
 - «Выключить» — stop serving: open connections are closed and new ones refused; the node
   and the icon stay. «Включить» serves again; a restart of the program also does.
 - «Выход» — unload the server's launchd job and quit, so launchd does not start it again

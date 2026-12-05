@@ -7,6 +7,7 @@ import (
 	"os/exec"
 	"strings"
 	"sync"
+	"testing"
 
 	"fyne.io/systray"
 )
@@ -28,14 +29,44 @@ type Toggle struct {
 	Fn      func()
 }
 
+// SubMenuAction is one clickable action inside every pre-allocated submenu.
+type SubMenuAction struct {
+	Title string
+	Fn    func(slot int)
+}
+
+// SubMenuSpec pre-allocates Slots top-level items, each with LinesPerSlot
+// disabled detail lines followed by a separator and Actions.
+type SubMenuSpec struct {
+	Slots        int
+	LinesPerSlot int
+	Actions      []SubMenuAction
+}
+
+// SubMenuActionView sets the runtime title and disabled state of one action.
+type SubMenuActionView struct {
+	Title    string
+	Disabled bool
+}
+
+// SubMenuView describes one pre-allocated submenu slot. Empty Title hides it.
+type SubMenuView struct {
+	Title   string
+	Lines   []string
+	Actions []SubMenuActionView
+}
+
 // Spec describes a menu: a title, status lines (not clickable), a hidden
-// login item, optional checkable toggles, then the actions.
+// login item, optional pre-allocated submenus + overflow line, optional
+// checkable toggles, then the actions.
 type Spec struct {
-	Title         string
-	Lines         []string
-	TogglesHeader string
-	Toggles       []Toggle
-	Actions       []Action
+	Title            string
+	Lines            []string
+	SubMenus         SubMenuSpec
+	SubMenusOverflow bool
+	TogglesHeader    string
+	Toggles          []Toggle
+	Actions          []Action
 }
 
 // Icon is the menu-bar icon shown next to the title.
@@ -59,19 +90,36 @@ type Handle interface {
 	SetActionVisible(i int, visible bool)
 	// SetToggleChecked updates the checkmark state of toggle i.
 	SetToggleChecked(i int, checked bool)
+	// SetSubMenu updates pre-allocated submenu slot. Empty Title hides it.
+	SetSubMenu(slot int, view SubMenuView)
+	// SetSubMenuOverflow updates the overflow status line; "" hides it.
+	SetSubMenuOverflow(text string)
+}
+
+type subMenuSlot struct {
+	parent       *systray.MenuItem
+	lines        []*systray.MenuItem
+	actions      []*systray.MenuItem
+	visible      bool
+	title        string
+	lineTexts    []string
+	actionStates []SubMenuActionView
 }
 
 type tray struct {
-	lines   []*systray.MenuItem
-	toggles []*systray.MenuItem
-	actions []*systray.MenuItem
-	login   *systray.MenuItem
+	lines    []*systray.MenuItem
+	subMenus []subMenuSlot
+	overflow *systray.MenuItem
+	toggles  []*systray.MenuItem
+	actions  []*systray.MenuItem
+	login    *systray.MenuItem
 
 	mu             sync.Mutex
 	icon           Icon
 	title          string
 	lineTexts      []string
 	url            string
+	overflowText   string
 	togglesChecked []bool
 	actionsVisible []bool
 }
@@ -155,6 +203,79 @@ func (t *tray) SetToggleChecked(i int, checked bool) {
 	}
 }
 
+func (t *tray) SetSubMenu(slot int, view SubMenuView) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if slot < 0 || slot >= len(t.subMenus) {
+		return
+	}
+	s := &t.subMenus[slot]
+	if view.Title == "" {
+		if s.visible {
+			s.visible = false
+			s.parent.Hide()
+		}
+		return
+	}
+	if s.title != view.Title {
+		s.title = view.Title
+		s.parent.SetTitle(view.Title)
+	}
+	if !s.visible {
+		s.visible = true
+		s.parent.Show()
+	}
+	for i, it := range s.lines {
+		text := ""
+		if i < len(view.Lines) {
+			text = view.Lines[i]
+		}
+		if s.lineTexts[i] == text {
+			continue
+		}
+		s.lineTexts[i] = text
+		if text == "" {
+			it.Hide()
+		} else {
+			it.SetTitle(text)
+			it.Show()
+		}
+	}
+	for i, it := range s.actions {
+		if i >= len(view.Actions) {
+			continue
+		}
+		av := view.Actions[i]
+		if av.Title != "" && s.actionStates[i].Title != av.Title {
+			s.actionStates[i].Title = av.Title
+			it.SetTitle(av.Title)
+		}
+		if s.actionStates[i].Disabled != av.Disabled {
+			s.actionStates[i].Disabled = av.Disabled
+			if av.Disabled {
+				it.Disable()
+			} else {
+				it.Enable()
+			}
+		}
+	}
+}
+
+func (t *tray) SetSubMenuOverflow(text string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	if t.overflow == nil || t.overflowText == text {
+		return
+	}
+	t.overflowText = text
+	if text == "" {
+		t.overflow.Hide()
+	} else {
+		t.overflow.SetTitle(text)
+		t.overflow.Show()
+	}
+}
+
 func (t *tray) SetLogin(url string) {
 	t.mu.Lock()
 	defer t.mu.Unlock()
@@ -186,6 +307,7 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 		t := &tray{
 			title:          spec.Title,
 			lineTexts:      append([]string(nil), spec.Lines...),
+			subMenus:       make([]subMenuSlot, spec.SubMenus.Slots),
 			togglesChecked: make([]bool, len(spec.Toggles)),
 			actionsVisible: make([]bool, len(spec.Actions)),
 		}
@@ -207,6 +329,50 @@ func Run(spec Spec, ready func(Handle), exit func()) {
 				openURL(u)
 			}
 		}()
+		if spec.SubMenus.Slots > 0 {
+			for slot := 0; slot < spec.SubMenus.Slots; slot++ {
+				slotIdx := slot
+				p := systray.AddMenuItem("", "")
+				p.Hide()
+				s := subMenuSlot{
+					parent:       p,
+					lines:        make([]*systray.MenuItem, spec.SubMenus.LinesPerSlot),
+					lineTexts:    make([]string, spec.SubMenus.LinesPerSlot),
+					actions:      make([]*systray.MenuItem, len(spec.SubMenus.Actions)),
+					actionStates: make([]SubMenuActionView, len(spec.SubMenus.Actions)),
+				}
+				// Child items must be added before AddSeparator so parentItem.submenu exists.
+				for i := 0; i < spec.SubMenus.LinesPerSlot; i++ {
+					ch := p.AddSubMenuItem("", "")
+					ch.Disable()
+					ch.Hide()
+					s.lines[i] = ch
+				}
+				if len(spec.SubMenus.Actions) > 0 && spec.SubMenus.LinesPerSlot > 0 {
+					p.AddSeparator()
+				}
+				for i, a := range spec.SubMenus.Actions {
+					actItem := p.AddSubMenuItem(a.Title, "")
+					s.actions[i] = actItem
+					s.actionStates[i] = SubMenuActionView{Title: a.Title}
+					fn := a.Fn
+					go func() {
+						for range actItem.ClickedCh {
+							if fn != nil {
+								fn(slotIdx)
+							}
+						}
+					}()
+				}
+				t.subMenus[slot] = s
+			}
+		}
+		if spec.SubMenusOverflow {
+			ov := systray.AddMenuItem("", "")
+			ov.Disable()
+			ov.Hide()
+			t.overflow = ov
+		}
 		if len(spec.Toggles) > 0 {
 			systray.AddSeparator()
 			if spec.TogglesHeader != "" {
@@ -255,9 +421,29 @@ func Quit() { systray.Quit() }
 
 // appleScriptString quotes s as an AppleScript string literal.
 func appleScriptString(s string) string {
+	s = strings.ReplaceAll(s, "\r", "")
+	s = strings.ReplaceAll(s, "\n", " ")
 	s = strings.ReplaceAll(s, `\`, `\\`)
 	s = strings.ReplaceAll(s, `"`, `\"`)
 	return `"` + s + `"`
+}
+
+// Prompt shows a single-line input dialog using osascript and returns the
+// trimmed value and true when confirmed, or ("", false) on cancel/error or
+// under go test.
+func Prompt(title, message, defaultVal string) (string, bool) {
+	if testing.Testing() {
+		return "", false
+	}
+	script := `text returned of (display dialog ` + appleScriptString(message) +
+		` with title ` + appleScriptString(title) +
+		` default answer ` + appleScriptString(defaultVal) +
+		` buttons {"Отмена", "Сохранить"} default button "Сохранить")`
+	out, err := exec.Command("/usr/bin/osascript", "-e", script).Output()
+	if err != nil {
+		return "", false
+	}
+	return strings.TrimSpace(string(out)), true
 }
 
 // Alert shows a modal message and waits until the user closes it. It
@@ -279,19 +465,26 @@ func Notice(message string) {
 type headless struct {
 	logf func(format string, args ...any)
 
-	mu      sync.Mutex
-	icon    Icon
-	title   string
-	lines   []string
-	url     string
-	toggles []bool
-	actions []bool
+	mu       sync.Mutex
+	icon     Icon
+	title    string
+	lines    []string
+	url      string
+	subMenus []SubMenuView
+	overflow string
+	toggles  []bool
+	actions  []bool
 }
 
 // Headless returns a Handle that logs every change instead of drawing a
 // menu.
 func Headless(spec Spec, logf func(format string, args ...any)) Handle {
-	h := &headless{logf: logf, title: spec.Title, lines: append([]string(nil), spec.Lines...)}
+	h := &headless{
+		logf:     logf,
+		title:    spec.Title,
+		lines:    append([]string(nil), spec.Lines...),
+		subMenus: make([]SubMenuView, spec.SubMenus.Slots),
+	}
 	for _, tg := range spec.Toggles {
 		h.toggles = append(h.toggles, tg.Checked)
 	}
@@ -341,6 +534,26 @@ func (h *headless) SetToggleChecked(i int, checked bool) {
 	if i >= 0 && i < len(h.toggles) {
 		h.toggles[i] = checked
 	}
+}
+
+func (h *headless) SetSubMenu(slot int, view SubMenuView) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if slot < 0 || slot >= len(h.subMenus) {
+		return
+	}
+	cp := SubMenuView{
+		Title:   view.Title,
+		Lines:   append([]string(nil), view.Lines...),
+		Actions: append([]SubMenuActionView(nil), view.Actions...),
+	}
+	h.subMenus[slot] = cp
+}
+
+func (h *headless) SetSubMenuOverflow(text string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.overflow = text
 }
 
 func (h *headless) SetLogin(url string) {

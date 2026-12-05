@@ -51,9 +51,15 @@ func TestCheckIcons(t *testing.T) {
 
 func TestHeadlessSetIconConcurrent(t *testing.T) {
 	h := Headless(Spec{
-		Title:         "CTS",
-		Lines:         []string{"l0", "l1"},
-		TogglesHeader: "Apps:",
+		Title: "CTS",
+		Lines: []string{"l0", "l1"},
+		SubMenus: SubMenuSpec{
+			Slots:        2,
+			LinesPerSlot: 2,
+			Actions:      []SubMenuAction{{Title: "act"}},
+		},
+		SubMenusOverflow: true,
+		TogglesHeader:    "Apps:",
 		Toggles: []Toggle{
 			{Title: "Chrome", Checked: false},
 			{Title: "Claude", Checked: true},
@@ -75,8 +81,21 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 				h.SetLine(0, "x")
 				h.SetActionVisible(0, i%2 == 0)
 				h.SetToggleChecked(i%2, (id+i)%2 == 0)
+				h.SetSubMenu(i%2, SubMenuView{
+					Title:   "peer",
+					Lines:   []string{"l1", "l2"},
+					Actions: []SubMenuActionView{{Title: "act", Disabled: i%2 == 0}},
+				})
+				h.SetSubMenuOverflow("more")
 			}
 		}(g)
 	}
 	wg.Wait()
+
+	if got := appleScriptString("a\\b\"c\r\nd"); got != `"a\\b\"c d"` {
+		t.Fatalf("appleScriptString = %s", got)
+	}
+	if v, ok := Prompt("t", "m", "d"); ok || v != "" {
+		t.Fatalf("Prompt under go test = %q, %v", v, ok)
+	}
 }

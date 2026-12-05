@@ -25,7 +25,9 @@ import (
 	"testing"
 	"time"
 
+	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/geoip"
 	"claude-tunnel/internal/hostguard"
 	"claude-tunnel/internal/lock"
 	"claude-tunnel/internal/proxy"
@@ -37,7 +39,7 @@ import (
 
 // Set by scripts/build.sh through -ldflags -X.
 var (
-	version   = "0.6.0"
+	version   = "0.7.0"
 	buildDate = "dev"
 )
 
@@ -304,9 +306,16 @@ func tsStateCode(state string) uint32 {
 }
 
 // serverCtl holds the server menu state: the mode, the last tailnet
-// status/peers read, and proxy stats. It is safe for concurrent use.
+// status/peers read, proxy stats, persistent client ACL, and GeoIP cache.
+// It is safe for concurrent use.
 type serverCtl struct {
-	setEnabled func(bool)   // turns the proxy on or off
+	setEnabled func(bool)          // turns the proxy on or off
+	closePeer  func(...string) int // disconnects open sockets of target IPs
+	statsFn    func() proxy.Stats  // optional live proxy stats reader
+	acl        *clientacl.Store
+	geo        *geoip.Resolver
+	prompt     func(title, message, defaultVal string) (string, bool)
+	copyText   func(string) error
 	unload     func() error // unloads the server's launchd job
 	quit       func()
 	logf       func(format string, args ...any)
@@ -323,12 +332,128 @@ type serverCtl struct {
 	err     error
 	peers   []tsn.PeerInfo
 	stats   proxy.Stats
+	view    serverMenuView
 }
 
 func (s *serverCtl) setHandle(h ui.Handle) {
 	s.mu.Lock()
 	s.h = h
 	s.mu.Unlock()
+}
+
+func (s *serverCtl) currentMode() uint32 {
+	s.mu.Lock()
+	m := s.mode
+	s.mu.Unlock()
+	return m
+}
+
+func (s *serverCtl) refreshMenu() {
+	if s.statsFn != nil {
+		s.updateStats(s.statsFn())
+		return
+	}
+	s.mu.Lock()
+	s.drawLocked()
+	s.mu.Unlock()
+}
+
+func (s *serverCtl) subMenuAction(slot, act int) {
+	if slot < 0 || slot >= srvMaxClientSlots {
+		return
+	}
+	s.mu.Lock()
+	ip := s.view.SlotIPs[slot]
+	allIPs := append([]string(nil), s.view.SlotAllIPs[slot]...)
+	curLabel := s.view.SlotLabels[slot]
+	wasBlocked := s.view.SlotBlocked[slot]
+	card := s.view.SlotCards[slot]
+	s.mu.Unlock()
+
+	if ip == "" {
+		return
+	}
+	targets := append([]string{ip}, allIPs...)
+
+	switch act {
+	case srvSubActToggleBlock:
+		if s.acl == nil {
+			return
+		}
+		nextBlocked := !wasBlocked
+		if err := s.acl.SetBlocked(ip, allIPs, nextBlocked); err != nil {
+			if s.logf != nil {
+				s.logf("server: acl SetBlocked %s: %v", ip, err)
+			}
+			return
+		}
+		if nextBlocked {
+			closed := 0
+			if s.closePeer != nil {
+				closed = s.closePeer(targets...)
+			}
+			if s.logf != nil {
+				s.logf("server: peer %s blocked (closed %d open conns)", ip, closed)
+			}
+		} else if s.logf != nil {
+			s.logf("server: peer %s unblocked", ip)
+		}
+		s.refreshMenu()
+
+	case srvSubActDisconnect:
+		if s.closePeer == nil {
+			return
+		}
+		closed := s.closePeer(targets...)
+		if s.logf != nil {
+			s.logf("server: disconnected peer %s (%d conns)", ip, closed)
+		}
+		s.refreshMenu()
+
+	case srvSubActLabel:
+		if s.prompt == nil || s.acl == nil {
+			return
+		}
+		label, ok := s.prompt("Метка клиента", "Имя для "+ip+" (оставьте пустым, чтобы удалить):", curLabel)
+		if !ok {
+			return
+		}
+		if err := s.acl.SetLabel(ip, allIPs, label); err != nil {
+			if s.logf != nil {
+				s.logf("server: acl SetLabel %s: %v", ip, err)
+			}
+			return
+		}
+		if s.logf != nil {
+			s.logf("server: peer %s label updated", ip)
+		}
+		s.refreshMenu()
+
+	case srvSubActCopy:
+		if s.copyText == nil || card == "" {
+			return
+		}
+		if err := s.copyText(card); err != nil && s.logf != nil {
+			s.logf("server: copy client card %s: %v", ip, err)
+		}
+	}
+}
+
+func (s *serverCtl) unblockAll() {
+	if s.acl == nil {
+		return
+	}
+	n, err := s.acl.UnblockAll()
+	if err != nil {
+		if s.logf != nil {
+			s.logf("server: unblock all: %v", err)
+		}
+		return
+	}
+	if n > 0 && s.logf != nil {
+		s.logf("server: unblocked %d clients", n)
+	}
+	s.refreshMenu()
 }
 
 // act runs a menu action (rules.Act*).
@@ -385,27 +510,45 @@ func (s *serverCtl) updateStats(stats proxy.Stats) {
 }
 
 func (s *serverCtl) drawLocked() {
-	if s.h == nil {
-		return
-	}
 	now := time.Now()
 	if s.now != nil {
 		now = s.now()
 	}
+	var aclSnap map[string]clientacl.Entry
+	if s.acl != nil {
+		aclSnap = s.acl.Snapshot()
+	}
+	var selfGeo *geoip.Info
+	var geoSnap map[string]geoip.Info
+	if s.geo != nil {
+		selfGeo, geoSnap = s.geo.Snapshot()
+	}
 	v := serverView(serverState{
-		Mode:  s.mode,
-		State: s.state,
-		IPs:   s.ips,
-		Err:   s.err,
-		Peers: s.peers,
-		Stats: s.stats,
-		Now:   now,
+		Mode:    s.mode,
+		State:   s.state,
+		IPs:     s.ips,
+		Err:     s.err,
+		Peers:   s.peers,
+		Stats:   s.stats,
+		ACL:     aclSnap,
+		Geo:     geoSnap,
+		SelfGeo: selfGeo,
+		Now:     now,
 	})
+	s.view = v
+	if s.h == nil {
+		return
+	}
 	s.h.SetIcon(v.Icon)
 	s.h.SetTitle(v.Title)
 	for i, line := range v.Lines {
 		s.h.SetLine(i, line)
 	}
+	for i := 0; i < srvMaxClientSlots; i++ {
+		s.h.SetSubMenu(i, v.SubMenus[i])
+	}
+	s.h.SetSubMenuOverflow(v.Overflow)
+	s.h.SetActionVisible(srvActUnblockAll, v.ShowUnblockAll)
 	s.h.SetLogin(word(v.LoginVisible, s.authURL, ""))
 }
 
@@ -572,20 +715,32 @@ func runServer(o options, exe string) int {
 		node.Close()
 		return refuse(o, logger, fmt.Sprintf("listen %s: %v", config.ServerListenAddr, err), exitFail)
 	}
-	notify := make(chan struct{}, 1)
-	px := &proxy.Server{
-		Logf: logger.Printf,
-		OnChange: func() {
-			select {
-			case notify <- struct{}{}:
-			default:
-			}
-		},
+	acl, aclErr := clientacl.Load(filepath.Join(dir, clientacl.FileName))
+	if aclErr != nil {
+		logger.Printf("server: load %s: %v; using empty ACL", clientacl.FileName, aclErr)
 	}
-	go func() {
-		err := px.Serve(ln)
-		logger.Printf("server: proxy stopped: %v", err)
-	}()
+	notify := make(chan struct{}, 1)
+	triggerNotify := func() {
+		select {
+		case notify <- struct{}{}:
+		default:
+		}
+	}
+	geo := geoip.NewResolver()
+	geo.OnUpdate = triggerNotify
+
+	var ctl *serverCtl
+	px := &proxy.Server{
+		AllowPeer: func(ip string) bool {
+			mode := rules.ModeOn
+			if ctl != nil {
+				mode = ctl.currentMode()
+			}
+			return rules.ServerPeerAllowed(mode, acl.IsBlocked(ip))
+		},
+		Logf:     logger.Printf,
+		OnChange: triggerNotify,
+	}
 
 	// -i: no idle sleep; -s: no system sleep on AC power.
 	caff := exec.Command("/usr/bin/caffeinate", "-is", "-w", strconv.Itoa(os.Getpid()))
@@ -614,12 +769,19 @@ func runServer(o options, exe string) int {
 	cleanup := func() {
 		ln.Close()
 		node.Close()
+		geo.Close()
 		if caff.Process != nil {
 			caff.Process.Kill()
 		}
 	}
-	ctl := &serverCtl{
+	ctl = &serverCtl{
 		setEnabled: px.SetEnabled,
+		closePeer:  px.ClosePeer,
+		statsFn:    px.Stats,
+		acl:        acl,
+		geo:        geo,
+		prompt:     ui.Prompt,
+		copyText:   pbcopy,
 		unload:     unloadServerAgent,
 		quit:       quit,
 		logf:       logger.Printf,
@@ -628,6 +790,10 @@ func runServer(o options, exe string) int {
 		mode:       rules.ModeOn,
 		ips:        joinIPs(nil),
 	}
+	go func() {
+		err := px.Serve(ln)
+		logger.Printf("server: proxy stopped: %v", err)
+	}()
 	bundled := inBundle(exe)
 	var startID fileID
 	var startOK bool
@@ -678,6 +844,16 @@ func runServer(o options, exe string) int {
 				peersErr = err
 			}
 			cancel()
+			if err == nil {
+				geo.LookupSelf()
+			}
+			if peersErr == nil {
+				for _, p := range peers {
+					if pubIP := geoip.ExtractPublicIP(p.CurAddr, p.Addrs); pubIP != "" {
+						geo.Lookup(pubIP)
+					}
+				}
+			}
 			st := px.Stats()
 			ctl.update(state, authURL, joinIPs(ips), err, peers, peersErr, st)
 			armGrace(st)
@@ -712,6 +888,8 @@ func runServer(o options, exe string) int {
 	}
 	go onSignal(quit)
 	spec := serverSpec(
+		ctl.subMenuAction,
+		ctl.unblockAll,
 		func() { ctl.act(rules.ActDisable) },
 		func() { ctl.act(rules.ActEnable) },
 		func() { ctl.act(rules.ActQuit) },

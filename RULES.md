@@ -45,9 +45,12 @@
 - При обычном открытии `.app` (Finder, `open`) сервер записывает свой `LaunchAgent` с `KeepAlive` (`PathState`), передаёт управление в `launchd` и завершает процесс-инициатор; повторный запуск при уже работающем сервере показывает спокойное уведомление.
 - «Выключить» останавливает приём и закрывает активные прокси-соединения, оставляя узел tailnet и пункт меню со статусом `CTS выкл`; «Выход» выгружает `launchd`-задачу (`launchctl bootout`) и завершает сервер.
 - Окно удержания активного статуса прокси и зелёной иконки: `SV_ACTIVE_GRACE_SEC = 75` сек (больше 60-секундного цикла `WatchEvery = 12` по 5 сек у клиента, чтобы индикатор не мигал раз в минуту при подключённом клиенте).
+- Поклиентская блокировка и метки (`specs/server_rules.t27`, `internal/clientacl`, `internal/geoip`, `internal/proxy`): `clients.json` хранит блокировки по IPv4/IPv6 (`ExtraIPs`) и пользовательские метки; `AllowPeer` отказывает с `403` до DNS-резолва и **не** обновляет `LastActivity`/`lastSeenNano` (заблокированные попытки не зажигают зелёный значок). `ClosePeer`, `Prompt` и `pbcopy` вызываются строго вне `serverCtl.mu`. Асинхронный `geoip.Resolver` не блокирует `pollStatus` и использует DERP-справочник как fallback.
 
 ### macOS `fyne.io/systray` и `codesign`
 - `fyne.io/systray` (`v1.12.2`, `systray_darwin.go`) паникует при `SetIcon(nil)` или `SetIcon([]byte{})` из-за обращения к `&iconBytes[0]` — для снятия иконки трея передавать `[]byte{0}`.
+- **Порядок создания подменю в `fyne.io/systray`**: `p.AddSubMenuItem(...)` **обязательно** вызывать **до** `p.AddSeparator()` (`systray_darwin.m`: `AddSeparator` обращается к `parentItem.submenu`, который остаётся `nil` до добавления первого дочернего пункта). Предвыделенные слоты прячутся через `Hide()` и обновляются только при изменении текста/состояния.
+- **Текстовый ввод (`ui.Prompt`)**: вызывать чистый `/usr/bin/osascript -e 'text returned of (display dialog ...)'` без `System Events` (чтобы не требовать прав Accessibility) и безопасно экранировать `\`, `"`, `\r`, `\n`.
 - Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
@@ -80,10 +83,10 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.6.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.7.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.6.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.7.0.dmg
 ```
 
 ---

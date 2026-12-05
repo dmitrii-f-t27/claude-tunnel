@@ -862,8 +862,8 @@ func TestStatsCapsAndEviction(t *testing.T) {
 			peer = fmt.Sprintf("203.0.113.%d", i)
 		}
 		host := fmt.Sprintf("h%d.example.com.", i)
-		pe, he := s.beginTunnel(peer, host)
-		s.endTunnel(pe, he)
+		pe, he, phe := s.beginTunnel(peer, host)
+		s.endTunnel(pe, he, phe)
 	}
 	st := s.Stats()
 	if len(st.Peers) != maxTrackedPeers {
@@ -934,5 +934,144 @@ func TestStatsConcurrentRace(t *testing.T) {
 		s.SetEnabled(on)
 		_ = s.Stats()
 		runtime.Gosched()
+	}
+}
+
+func TestAllowPeerBlockedAndNoActivity(t *testing.T) {
+	now := time.Date(2026, 12, 5, 13, 0, 0, 0, time.UTC)
+	var dialCalled atomic.Bool
+	var logs []string
+	var logMu sync.Mutex
+	s := &Server{
+		AllowAddr: allowAll,
+		AllowPeer: func(peerIP string) bool { return false },
+		Dial: func(ctx context.Context, network, addr string) (net.Conn, error) {
+			dialCalled.Store(true)
+			return nil, errors.New("must not dial")
+		},
+		Now: func() time.Time { return now },
+		Logf: func(f string, a ...any) {
+			logMu.Lock()
+			logs = append(logs, fmt.Sprintf(f, a...))
+			logMu.Unlock()
+		},
+	}
+	addr := startProxy(t, s)
+	_, _, resp := connect(t, addr, "CONNECT api.claude.ai:443 HTTP/1.1\r\nHost: api.claude.ai:443\r\n\r\n")
+	if resp.StatusCode != http.StatusForbidden {
+		t.Fatalf("status = %d, want 403", resp.StatusCode)
+	}
+	if dialCalled.Load() {
+		t.Fatal("Dial was called for blocked peer")
+	}
+	st := s.Stats()
+	if st.ActiveConns != 0 || st.TotalConns != 0 || !st.LastActivity.IsZero() {
+		t.Fatalf("blocked attempt mutated activity: %+v", st)
+	}
+	if len(st.Peers) != 1 || st.Peers[0].BlockedConns != 1 || !st.Peers[0].LastBlocked.Equal(now) ||
+		!st.Peers[0].LastSeen.IsZero() || !st.Peers[0].FirstSeen.Equal(now) || st.Peers[0].LastTarget != "api.claude.ai" {
+		t.Fatalf("blocked peer stats = %+v", st.Peers)
+	}
+	logMu.Lock()
+	joined := strings.Join(logs, "\n")
+	logMu.Unlock()
+	if !strings.Contains(joined, "403 peer blocked") {
+		t.Fatalf("missing peer blocked log: %s", joined)
+	}
+}
+
+type fakeConn struct {
+	net.Conn
+	remote net.Addr
+}
+
+func (f fakeConn) RemoteAddr() net.Addr { return f.remote }
+
+func TestClosePeerDropsOnlyTargetPeer(t *testing.T) {
+	s := &Server{AllowAddr: allowAll, Dial: mapDial(startEcho(t), nil, nil)}
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+
+	// Use custom listener wrapping RemoteAddr so two peers have distinct IPs.
+	p1Addr := &net.TCPAddr{IP: net.ParseIP("100.64.0.1"), Port: 40001}
+	p2Addr := &net.TCPAddr{IP: net.ParseIP("100.64.0.2"), Port: 40002}
+	var nextIsP2 atomic.Bool
+	wrapped := &peerOverrideListener{
+		Listener: l,
+		addrFor: func() net.Addr {
+			if nextIsP2.Load() {
+				return p2Addr
+			}
+			return p1Addr
+		},
+	}
+	go s.Serve(wrapped)
+
+	c1, br1, resp1 := connect(t, l.Addr().String(), "CONNECT 160.79.104.10:443 HTTP/1.1\r\nHost: claude.ai:443\r\n\r\n")
+	if resp1.StatusCode != 200 {
+		t.Fatalf("p1 status = %d", resp1.StatusCode)
+	}
+	echoOnce(t, c1, br1, "p1-ok")
+
+	nextIsP2.Store(true)
+	c2, br2, resp2 := connect(t, l.Addr().String(), "CONNECT 160.79.104.10:443 HTTP/1.1\r\nHost: chatgpt.com:443\r\n\r\n")
+	if resp2.StatusCode != 200 {
+		t.Fatalf("p2 status = %d", resp2.StatusCode)
+	}
+	echoOnce(t, c2, br2, "p2-ok")
+
+	// Close only peer 100.64.0.1.
+	if closed := s.ClosePeer("100.64.0.1", "fd7a:115c:a1e0::1"); closed != 1 {
+		t.Fatalf("ClosePeer closed %d, want 1", closed)
+	}
+	_ = c1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := br1.ReadByte(); err == nil {
+		t.Fatal("p1 still open after ClosePeer")
+	}
+	// Sibling peer 100.64.0.2 continues streaming cleanly.
+	echoOnce(t, c2, br2, "p2-still-alive")
+}
+
+type peerOverrideListener struct {
+	net.Listener
+	addrFor func() net.Addr
+}
+
+func (l *peerOverrideListener) Accept() (net.Conn, error) {
+	c, err := l.Listener.Accept()
+	if err != nil {
+		return nil, err
+	}
+	return fakeConn{Conn: c, remote: l.addrFor()}, nil
+}
+
+func TestPerPeerHostsCapAndSort(t *testing.T) {
+	now := time.Date(2026, 12, 5, 14, 0, 0, 0, time.UTC)
+	s := &Server{
+		Now: func() time.Time {
+			now = now.Add(time.Second)
+			return now
+		},
+	}
+	for i := 0; i < 12; i++ {
+		pe, he, phe := s.beginTunnel("100.64.0.1", fmt.Sprintf("h%02d.example.com", i))
+		if i < 10 {
+			s.endTunnel(pe, he, phe)
+		}
+	}
+	st := s.Stats()
+	if len(st.Peers) != 1 {
+		t.Fatalf("peers = %d", len(st.Peers))
+	}
+	hosts := st.Peers[0].Hosts
+	if len(hosts) != maxPeerHosts {
+		t.Fatalf("len(peer.Hosts) = %d, want %d", len(hosts), maxPeerHosts)
+	}
+	// Active hosts (h10, h11) must be sorted first!
+	if hosts[0].ActiveConns == 0 || hosts[1].ActiveConns == 0 {
+		t.Fatalf("active hosts not sorted first: %+v", hosts)
 	}
 }
