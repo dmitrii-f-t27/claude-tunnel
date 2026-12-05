@@ -46,6 +46,11 @@ func TestClaudeBranchIsFirstAndFailClosed(t *testing.T) {
 	if !strings.Contains(branch, `return "PROXY 127.0.0.1:17890";`) {
 		t.Fatalf("Claude branch does not return fail-closed proxy:\n%s", branch)
 	}
+	for _, d := range []string{"orca.dev", "onorca.dev"} {
+		if !strings.Contains(branch, `host == "`+d+`"`) || !strings.Contains(branch, `dnsDomainIs(host, ".`+d+`")`) {
+			t.Fatalf("fail-closed branch missing %s:\n%s", d, branch)
+		}
+	}
 	// Claude branch must come before scheme/local checks.
 	if schemeIdx := strings.Index(text, `scheme != "https:"`); schemeIdx < 0 || schemeIdx < start {
 		t.Fatalf("scheme check (%d) must follow Claude branch (%d)", schemeIdx, start)
@@ -94,6 +99,12 @@ func TestMatch(t *testing.T) {
 		"a.b.claude.com":         true,
 		"notclaude.ai":           false,
 		"anthropic.com.evil.org": false,
+		"orca.dev":               true,
+		"app.orca.dev":           true,
+		"onorca.dev":             true,
+		"login.onorca.dev":       true,
+		"notorca.dev":            false,
+		"orca.dev.evil.org":      false,
 		"example.com":            false,
 		"claude.aix":             false,
 		"":                       false,
@@ -151,9 +162,9 @@ func refMatchIn(host string, domains []string) bool {
 }
 
 func TestMatchParityASCII(t *testing.T) {
-	domains := []string{"claude.ai", "claude.com", "anthropic.com"}
-	frags := []string{"claude", "ai", "com", "anthropic", "api", "x", "not", "evil", "org", "a", "aix", "claude.ai",
-		"claude.com", "anthropic.com", "", "-", "1"}
+	domains := config.ClaudeDomains()
+	frags := []string{"claude", "ai", "com", "anthropic", "api", "orca", "onorca", "dev", "x", "not", "evil", "org", "a", "aix",
+		"claude.ai", "claude.com", "anthropic.com", "orca.dev", "onorca.dev", "", "-", "1"}
 	r := rand.New(rand.NewPCG(27, 17891))
 	bad, matched := 0, 0
 	for i := 0; i < 100000; i++ {

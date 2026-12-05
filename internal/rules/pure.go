@@ -131,10 +131,12 @@ func pureAddrAllowed(a netip.Addr) bool {
 
 const purePACHostMax int = 256
 
-var purePACDomainList = [3]string{
+var purePACDomainList = [5]string{
 	"claude.ai",
 	"claude.com",
 	"anthropic.com",
+	"orca.dev",
+	"onorca.dev",
 }
 
 func purePACDomains() []string {
@@ -230,23 +232,36 @@ const (
 )
 
 const (
-	pureCLAppChrome      uint32 = 1
-	pureCLAppAntigravity uint32 = 2
-	pureCLAppClaude      uint32 = 4
-	pureCLAppCodex       uint32 = 8
-	pureCLAppChatGPT     uint32 = 16
-	pureCLAppGemini      uint32 = 32
-	pureCLAppAll         uint32 = 63
-	pureCLAppDefault     uint32 = 62
+	pureCLAppChrome       uint32 = 1
+	pureCLAppAntigravity  uint32 = 2
+	pureCLAppClaude       uint32 = 4
+	pureCLAppCodex        uint32 = 8
+	pureCLAppChatGPT      uint32 = 16
+	pureCLAppGemini       uint32 = 32
+	pureCLAppComet        uint32 = 64
+	pureCLAppBrowserClaw  uint32 = 128
+	pureCLAppBrowserOS    uint32 = 256
+	pureCLAppBrowserOSNeo uint32 = 512
+	pureCLAppFirefox      uint32 = 1024
+	pureCLAppOrca         uint32 = 2048
+	pureCLAppAll          uint32 = 4095
+	pureCLAppDefault      uint32 = 2110
 
-	pureCLProcOther       uint32 = 0
-	pureCLProcSelf        uint32 = 1
-	pureCLProcChrome      uint32 = 2
-	pureCLProcAntigravity uint32 = 3
-	pureCLProcClaude      uint32 = 4
-	pureCLProcCodex       uint32 = 5
-	pureCLProcChatGPT     uint32 = 6
-	pureCLProcGemini      uint32 = 7
+	pureCLProcOther          uint32 = 0
+	pureCLProcSelf           uint32 = 1
+	pureCLProcChrome         uint32 = 2
+	pureCLProcAntigravity    uint32 = 3
+	pureCLProcClaude         uint32 = 4
+	pureCLProcCodex          uint32 = 5
+	pureCLProcChatGPT        uint32 = 6
+	pureCLProcGemini         uint32 = 7
+	pureCLProcComet          uint32 = 8
+	pureCLProcBrowserClaw    uint32 = 9
+	pureCLProcBrowserOS      uint32 = 10
+	pureCLProcBrowserOSNeo   uint32 = 11
+	pureCLProcBrowserClawNeo uint32 = 12
+	pureCLProcFirefox        uint32 = 13
+	pureCLProcOrca           uint32 = 14
 )
 
 func pureClientMayStart(listExists, idError, listed bool) bool {
@@ -382,6 +397,27 @@ func pureClientPrefers(candOnline, bestOnline bool) bool {
 	return candOnline && !bestOnline
 }
 
+func pureClientBrowserAppBits(procKind uint32) uint32 {
+	switch procKind {
+	case pureCLProcChrome:
+		return pureCLAppChrome
+	case pureCLProcComet:
+		return pureCLAppComet
+	case pureCLProcBrowserClaw:
+		return pureCLAppBrowserClaw
+	case pureCLProcBrowserOS:
+		return pureCLAppBrowserOS
+	case pureCLProcBrowserOSNeo:
+		return pureCLAppBrowserOSNeo
+	case pureCLProcBrowserClawNeo:
+		return pureCLAppBrowserClaw | pureCLAppBrowserOSNeo
+	case pureCLProcFirefox:
+		return pureCLAppFirefox
+	default:
+		return 0
+	}
+}
+
 func pureClientProcAppBit(procKind uint32) uint32 {
 	switch procKind {
 	case pureCLProcAntigravity:
@@ -394,6 +430,8 @@ func pureClientProcAppBit(procKind uint32) uint32 {
 		return pureCLAppChatGPT
 	case pureCLProcGemini:
 		return pureCLAppGemini
+	case pureCLProcOrca:
+		return pureCLAppOrca
 	default:
 		return 0
 	}
@@ -403,8 +441,8 @@ func pureClientShouldTunnel(mask, procKind, domainApp uint32) bool {
 	if procKind == pureCLProcSelf {
 		return true
 	}
-	if procKind == pureCLProcChrome {
-		if (mask & pureCLAppChrome) != 0 {
+	if browserBits := pureClientBrowserAppBits(procKind); browserBits != 0 {
+		if (mask & browserBits) != 0 {
 			return true
 		}
 		return domainApp != 0 && (mask&domainApp) != 0

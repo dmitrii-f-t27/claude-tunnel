@@ -38,7 +38,7 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version            = "0.8.0"
+	version            = "0.9.0"
 	buildDate          = "dev"
 	embeddedServerAddr = ""
 )

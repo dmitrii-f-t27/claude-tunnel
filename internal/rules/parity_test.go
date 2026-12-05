@@ -63,6 +63,12 @@ func TestPureParityConstants(t *testing.T) {
 		{"AppCodex", AppCodex, pureCLAppCodex},
 		{"AppChatGPT", AppChatGPT, pureCLAppChatGPT},
 		{"AppGemini", AppGemini, pureCLAppGemini},
+		{"AppComet", AppComet, pureCLAppComet},
+		{"AppBrowserClaw", AppBrowserClaw, pureCLAppBrowserClaw},
+		{"AppBrowserOS", AppBrowserOS, pureCLAppBrowserOS},
+		{"AppBrowserOSNeo", AppBrowserOSNeo, pureCLAppBrowserOSNeo},
+		{"AppFirefox", AppFirefox, pureCLAppFirefox},
+		{"AppOrca", AppOrca, pureCLAppOrca},
 		{"AppAll", AppAll, pureCLAppAll},
 		{"AppDefault", AppDefault, pureCLAppDefault},
 		{"ProcOther", ProcOther, pureCLProcOther},
@@ -73,6 +79,13 @@ func TestPureParityConstants(t *testing.T) {
 		{"ProcCodex", ProcCodex, pureCLProcCodex},
 		{"ProcChatGPT", ProcChatGPT, pureCLProcChatGPT},
 		{"ProcGemini", ProcGemini, pureCLProcGemini},
+		{"ProcComet", ProcComet, pureCLProcComet},
+		{"ProcBrowserClaw", ProcBrowserClaw, pureCLProcBrowserClaw},
+		{"ProcBrowserOS", ProcBrowserOS, pureCLProcBrowserOS},
+		{"ProcBrowserOSNeo", ProcBrowserOSNeo, pureCLProcBrowserOSNeo},
+		{"ProcBrowserClawNeo", ProcBrowserClawNeo, pureCLProcBrowserClawNeo},
+		{"ProcFirefox", ProcFirefox, pureCLProcFirefox},
+		{"ProcOrca", ProcOrca, pureCLProcOrca},
 		{"ModeOn", ModeOn, pureSVModeOn},
 		{"ModeOff", ModeOff, pureSVModeOff},
 		{"ActDisable", ActDisable, pureSVActDisable},
@@ -230,6 +243,11 @@ func TestPureParityPAC(t *testing.T) {
 		"anthropic.com",
 		"console.anthropic.com",
 		"notanthropic.com",
+		"orca.dev",
+		"app.orca.dev",
+		"onorca.dev",
+		"login.onorca.dev.",
+		"notorca.dev",
 		"example.com",
 	}
 	for n := 0; n <= PACHostMax+1; n++ {
@@ -335,10 +353,10 @@ func TestPureParityClient(t *testing.T) {
 		}
 	}
 
-	masks := []uint32{0, 1, 2, 4, 8, 16, 32, AppDefault, AppAll, 64, 0xffffffff}
-	doms := []uint32{0, 1, 2, 4, 8, 16, 32, AppCodex | AppChatGPT, AppAll}
+	masks := []uint32{0, 1, 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 2048, AppBrowserClaw | AppBrowserOSNeo, AppDefault, AppAll, 4096, 0xffffffff}
+	doms := []uint32{0, 1, 2, 4, 8, 16, 32, AppOrca, AppCodex | AppChatGPT, AppAll}
 	for _, mask := range masks {
-		for proc := uint32(0); proc <= 9; proc++ {
+		for proc := uint32(0); proc <= 16; proc++ {
 			for _, dom := range doms {
 				if ClientShouldTunnel(mask, proc, dom) != pureClientShouldTunnel(mask, proc, dom) {
 					t.Fatalf("ClientShouldTunnel(%d,%d,%d)", mask, proc, dom)

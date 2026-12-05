@@ -169,23 +169,36 @@ const (
 
 // App bitmask and process kind constants (specs/client_rules.t27).
 const (
-	AppChrome      uint32 = C.CL_APP_CHROME
-	AppAntigravity uint32 = C.CL_APP_ANTIGRAVITY
-	AppClaude      uint32 = C.CL_APP_CLAUDE
-	AppCodex       uint32 = C.CL_APP_CODEX
-	AppChatGPT     uint32 = C.CL_APP_CHATGPT
-	AppGemini      uint32 = C.CL_APP_GEMINI
-	AppAll         uint32 = C.CL_APP_ALL
-	AppDefault     uint32 = C.CL_APP_DEFAULT
+	AppChrome       uint32 = C.CL_APP_CHROME
+	AppAntigravity  uint32 = C.CL_APP_ANTIGRAVITY
+	AppClaude       uint32 = C.CL_APP_CLAUDE
+	AppCodex        uint32 = C.CL_APP_CODEX
+	AppChatGPT      uint32 = C.CL_APP_CHATGPT
+	AppGemini       uint32 = C.CL_APP_GEMINI
+	AppComet        uint32 = C.CL_APP_COMET
+	AppBrowserClaw  uint32 = C.CL_APP_BROWSERCLAW
+	AppBrowserOS    uint32 = C.CL_APP_BROWSEROS
+	AppBrowserOSNeo uint32 = C.CL_APP_BROWSEROS_NEO
+	AppFirefox      uint32 = C.CL_APP_FIREFOX
+	AppOrca         uint32 = C.CL_APP_ORCA
+	AppAll          uint32 = C.CL_APP_ALL
+	AppDefault      uint32 = C.CL_APP_DEFAULT
 
-	ProcOther       uint32 = C.CL_PROC_OTHER
-	ProcSelf        uint32 = C.CL_PROC_SELF
-	ProcChrome      uint32 = C.CL_PROC_CHROME
-	ProcAntigravity uint32 = C.CL_PROC_ANTIGRAVITY
-	ProcClaude      uint32 = C.CL_PROC_CLAUDE
-	ProcCodex       uint32 = C.CL_PROC_CODEX
-	ProcChatGPT     uint32 = C.CL_PROC_CHATGPT
-	ProcGemini      uint32 = C.CL_PROC_GEMINI
+	ProcOther          uint32 = C.CL_PROC_OTHER
+	ProcSelf           uint32 = C.CL_PROC_SELF
+	ProcChrome         uint32 = C.CL_PROC_CHROME
+	ProcAntigravity    uint32 = C.CL_PROC_ANTIGRAVITY
+	ProcClaude         uint32 = C.CL_PROC_CLAUDE
+	ProcCodex          uint32 = C.CL_PROC_CODEX
+	ProcChatGPT        uint32 = C.CL_PROC_CHATGPT
+	ProcGemini         uint32 = C.CL_PROC_GEMINI
+	ProcComet          uint32 = C.CL_PROC_COMET
+	ProcBrowserClaw    uint32 = C.CL_PROC_BROWSERCLAW
+	ProcBrowserOS      uint32 = C.CL_PROC_BROWSEROS
+	ProcBrowserOSNeo   uint32 = C.CL_PROC_BROWSEROS_NEO
+	ProcBrowserClawNeo uint32 = C.CL_PROC_BROWSERCLAW_NEO
+	ProcFirefox        uint32 = C.CL_PROC_FIREFOX
+	ProcOrca           uint32 = C.CL_PROC_ORCA
 )
 
 // ClientMayStart is the host-guard decision.

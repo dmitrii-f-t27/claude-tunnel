@@ -11,7 +11,7 @@ import (
 // TestRulesAgree checks that the fixed strings agree with the numbers and
 // the domain list decided in t27.
 func TestRulesAgree(t *testing.T) {
-	if got := strings.Join(ClaudeDomains(), ","); got != "claude.ai,claude.com,anthropic.com" {
+	if got := strings.Join(ClaudeDomains(), ","); got != "claude.ai,claude.com,anthropic.com,orca.dev,onorca.dev" {
 		t.Errorf("ClaudeDomains() = %s", got)
 	}
 	if ServerListenAddr != ":"+strconv.Itoa(rules.ServerListenPort) || ServerListenAddr != ":8443" {

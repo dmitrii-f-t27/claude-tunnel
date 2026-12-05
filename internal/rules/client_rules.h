@@ -40,8 +40,14 @@
 #define CL_APP_CODEX 8
 #define CL_APP_CHATGPT 16
 #define CL_APP_GEMINI 32
-#define CL_APP_ALL 63
-#define CL_APP_DEFAULT 62
+#define CL_APP_COMET 64
+#define CL_APP_BROWSERCLAW 128
+#define CL_APP_BROWSEROS 256
+#define CL_APP_BROWSEROS_NEO 512
+#define CL_APP_FIREFOX 1024
+#define CL_APP_ORCA 2048
+#define CL_APP_ALL 4095
+#define CL_APP_DEFAULT 2110
 #define CL_PROC_OTHER 0
 #define CL_PROC_SELF 1
 #define CL_PROC_CHROME 2
@@ -50,6 +56,13 @@
 #define CL_PROC_CODEX 5
 #define CL_PROC_CHATGPT 6
 #define CL_PROC_GEMINI 7
+#define CL_PROC_COMET 8
+#define CL_PROC_BROWSERCLAW 9
+#define CL_PROC_BROWSEROS 10
+#define CL_PROC_BROWSEROS_NEO 11
+#define CL_PROC_BROWSERCLAW_NEO 12
+#define CL_PROC_FIREFOX 13
+#define CL_PROC_ORCA 14
 #define CL_DIRECT_OPEN 0
 #define CL_DIRECT_CLOSED 1
 #define CL_DIRECT_UNCHECKED 2
@@ -83,6 +96,7 @@ bool cl_disable_quits(bool allowed, bool undo_ok);
 bool cl_bad_place(bool translocated, bool in_bundle, bool read_only, bool external_vol);
 bool cl_dial_peer(uint32_t addr_source, bool peer_found);
 bool cl_prefers(bool cand_online, bool best_online);
+uint32_t cl_browser_app_bits(uint32_t proc_kind);
 uint32_t cl_proc_app_bit(uint32_t proc_kind);
 bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app);
 
@@ -222,6 +236,31 @@ bool cl_prefers(bool cand_online, bool best_online) {
     return (cand_online && (best_online == false));
 }
 
+uint32_t cl_browser_app_bits(uint32_t proc_kind) {
+    if ((proc_kind == CL_PROC_CHROME)) {
+        return CL_APP_CHROME;
+    }
+    if ((proc_kind == CL_PROC_COMET)) {
+        return CL_APP_COMET;
+    }
+    if ((proc_kind == CL_PROC_BROWSERCLAW)) {
+        return CL_APP_BROWSERCLAW;
+    }
+    if ((proc_kind == CL_PROC_BROWSEROS)) {
+        return CL_APP_BROWSEROS;
+    }
+    if ((proc_kind == CL_PROC_BROWSEROS_NEO)) {
+        return CL_APP_BROWSEROS_NEO;
+    }
+    if ((proc_kind == CL_PROC_BROWSERCLAW_NEO)) {
+        return (CL_APP_BROWSERCLAW | CL_APP_BROWSEROS_NEO);
+    }
+    if ((proc_kind == CL_PROC_FIREFOX)) {
+        return CL_APP_FIREFOX;
+    }
+    return 0;
+}
+
 uint32_t cl_proc_app_bit(uint32_t proc_kind) {
     if ((proc_kind == CL_PROC_ANTIGRAVITY)) {
         return CL_APP_ANTIGRAVITY;
@@ -238,6 +277,9 @@ uint32_t cl_proc_app_bit(uint32_t proc_kind) {
     if ((proc_kind == CL_PROC_GEMINI)) {
         return CL_APP_GEMINI;
     }
+    if ((proc_kind == CL_PROC_ORCA)) {
+        return CL_APP_ORCA;
+    }
     return 0;
 }
 
@@ -245,8 +287,9 @@ bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app) {
     if ((proc_kind == CL_PROC_SELF)) {
         return true;
     }
-    if ((proc_kind == CL_PROC_CHROME)) {
-        if (((mask & CL_APP_CHROME) != 0)) {
+    uint32_t browser_bits = cl_browser_app_bits(proc_kind);
+    if ((browser_bits != 0)) {
+        if (((mask & browser_bits) != 0)) {
             return true;
         }
         return ((domain_app != 0) && ((mask & domain_app) != 0));
@@ -408,8 +451,14 @@ void test_cl_app_routing(void) {
     assert((CL_APP_CODEX == 8));
     assert((CL_APP_CHATGPT == 16));
     assert((CL_APP_GEMINI == 32));
-    assert((CL_APP_ALL == 63));
-    assert((CL_APP_DEFAULT == 62));
+    assert((CL_APP_COMET == 64));
+    assert((CL_APP_BROWSERCLAW == 128));
+    assert((CL_APP_BROWSEROS == 256));
+    assert((CL_APP_BROWSEROS_NEO == 512));
+    assert((CL_APP_FIREFOX == 1024));
+    assert((CL_APP_ORCA == 2048));
+    assert((CL_APP_ALL == 4095));
+    assert((CL_APP_DEFAULT == 2110));
     assert((cl_should_tunnel(0, CL_PROC_SELF, 0) == true));
     assert((cl_should_tunnel(0, CL_PROC_SELF, CL_APP_CLAUDE) == true));
     assert((cl_should_tunnel(0, CL_PROC_OTHER, CL_APP_CLAUDE) == false));
@@ -446,6 +495,51 @@ void test_cl_app_routing(void) {
     assert((cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_OTHER, shared_openai) == false));
     assert((cl_should_tunnel(CL_APP_CLAUDE, 99, CL_APP_CLAUDE) == true));
     assert((cl_should_tunnel(CL_APP_CLAUDE, 99, 0) == false));
+    assert((cl_should_tunnel(0, CL_PROC_COMET, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_COMET, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_COMET, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_COMET, CL_PROC_COMET, 0) == true));
+    assert((cl_should_tunnel(CL_APP_COMET, CL_PROC_COMET, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_COMET, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_COMET, CL_APP_CODEX) == true));
+    assert((cl_should_tunnel(0, CL_PROC_BROWSERCLAW, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSERCLAW, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSERCLAW, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSERCLAW, CL_PROC_BROWSERCLAW, 0) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSERCLAW, CL_PROC_BROWSERCLAW, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(0, CL_PROC_BROWSEROS, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSEROS, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSEROS, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS, CL_PROC_BROWSEROS, 0) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS, CL_PROC_BROWSEROS, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(0, CL_PROC_BROWSEROS_NEO, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSEROS_NEO, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSEROS_NEO, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS_NEO, CL_PROC_BROWSEROS_NEO, 0) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS_NEO, CL_PROC_BROWSEROS_NEO, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(0, CL_PROC_FIREFOX, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_FIREFOX, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_FIREFOX, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_FIREFOX, CL_PROC_FIREFOX, 0) == true));
+    assert((cl_should_tunnel(CL_APP_FIREFOX, CL_PROC_FIREFOX, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_FIREFOX, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_CODEX, CL_PROC_FIREFOX, CL_APP_CODEX) == true));
+    assert((cl_should_tunnel(0, CL_PROC_BROWSERCLAW_NEO, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSERCLAW_NEO, 0) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_BROWSERCLAW_NEO, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSERCLAW, CL_PROC_BROWSERCLAW_NEO, 0) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS_NEO, CL_PROC_BROWSERCLAW_NEO, 0) == true));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS, CL_PROC_BROWSERCLAW_NEO, 0) == false));
+    assert((cl_should_tunnel(CL_APP_BROWSEROS, CL_PROC_BROWSERCLAW_NEO, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_BROWSERCLAW_NEO, CL_APP_CLAUDE) == true));
+    assert((cl_should_tunnel(0, CL_PROC_ORCA, CL_APP_ORCA) == false));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_ORCA, 0) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_ORCA, CL_APP_ORCA) == true));
+    assert((cl_should_tunnel(CL_APP_ORCA, CL_PROC_ORCA, 0) == true));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_ORCA, CL_APP_CLAUDE) == false));
+    assert((cl_should_tunnel(CL_APP_CLAUDE, CL_PROC_CLAUDE, CL_APP_ORCA) == true));
+    assert((cl_should_tunnel(CL_APP_DEFAULT, CL_PROC_CHROME, CL_APP_ORCA) == true));
+    assert((cl_should_tunnel((CL_APP_DEFAULT & (CL_APP_ALL ^ CL_APP_ORCA)), CL_PROC_CHROME, CL_APP_ORCA) == false));
 }
 
 

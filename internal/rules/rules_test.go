@@ -169,9 +169,10 @@ func TestWrappersSmoke(t *testing.T) {
 	check("AddrAllowed invalid", !AddrAllowed(netip.Addr{}))
 
 	// PAC.
-	check("PACDomains", strings.Join(PACDomains(), ",") == "claude.ai,claude.com,anthropic.com")
+	check("PACDomains", strings.Join(PACDomains(), ",") == "claude.ai,claude.com,anthropic.com,orca.dev,onorca.dev")
 	check("PACHostMax", PACHostMax == 256)
 	check("PACHostMatches", PACHostMatches("API.Anthropic.com.") && !PACHostMatches("anthropic.com.evil.org") &&
+		PACHostMatches("orca.dev") && PACHostMatches("login.onorca.dev.") && !PACHostMatches("notorca.dev") &&
 		!PACHostMatches(strings.Repeat("a.", 150)+"claude.ai") && PACHostMatches(strings.Repeat("a", 246)+".claude.ai"))
 
 	// Client.
@@ -208,13 +209,26 @@ func TestWrappersSmoke(t *testing.T) {
 		!ClientDialPeer(AddrFromFlag, true) && !ClientDialPeer(AddrFromFile, true))
 	check("ClientPrefers", ClientPrefers(true, false) && !ClientPrefers(true, true) && !ClientPrefers(false, false))
 	check("app bitmask constants", AppChrome == 1 && AppAntigravity == 2 && AppClaude == 4 &&
-		AppCodex == 8 && AppChatGPT == 16 && AppGemini == 32 && AppAll == 63 && AppDefault == 62)
+		AppCodex == 8 && AppChatGPT == 16 && AppGemini == 32 &&
+		AppComet == 64 && AppBrowserClaw == 128 && AppBrowserOS == 256 &&
+		AppBrowserOSNeo == 512 && AppFirefox == 1024 && AppOrca == 2048 && AppAll == 4095 && AppDefault == 2110)
 	check("proc constants", ProcOther == 0 && ProcSelf == 1 && ProcChrome == 2 &&
-		ProcAntigravity == 3 && ProcClaude == 4 && ProcCodex == 5 && ProcChatGPT == 6 && ProcGemini == 7)
+		ProcAntigravity == 3 && ProcClaude == 4 && ProcCodex == 5 && ProcChatGPT == 6 && ProcGemini == 7 &&
+		ProcComet == 8 && ProcBrowserClaw == 9 && ProcBrowserOS == 10 && ProcBrowserOSNeo == 11 &&
+		ProcBrowserClawNeo == 12 && ProcFirefox == 13 && ProcOrca == 14)
 	check("ClientShouldTunnel", ClientShouldTunnel(0, ProcSelf, 0) &&
 		!ClientShouldTunnel(AppDefault, ProcChrome, 0) &&
 		ClientShouldTunnel(AppDefault, ProcChrome, AppClaude) &&
+		ClientShouldTunnel(AppDefault, ProcChrome, AppOrca) &&
+		ClientShouldTunnel(AppOrca, ProcOrca, 0) &&
+		!ClientShouldTunnel(AppClaude, ProcOrca, AppClaude) &&
 		ClientShouldTunnel(AppChrome, ProcChrome, 0) &&
+		ClientShouldTunnel(AppComet, ProcComet, 0) &&
+		!ClientShouldTunnel(AppDefault, ProcComet, 0) &&
+		ClientShouldTunnel(AppBrowserClaw, ProcBrowserClawNeo, 0) &&
+		ClientShouldTunnel(AppBrowserOSNeo, ProcBrowserClawNeo, 0) &&
+		!ClientShouldTunnel(AppBrowserOS, ProcBrowserClawNeo, 0) &&
+		ClientShouldTunnel(AppFirefox, ProcFirefox, 0) &&
 		ClientShouldTunnel(AppCodex, ProcCodex, AppCodex|AppChatGPT) &&
 		!ClientShouldTunnel(AppCodex, ProcChatGPT, AppCodex|AppChatGPT) &&
 		ClientShouldTunnel(AppDefault, ProcOther, AppGemini) &&

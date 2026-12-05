@@ -32,8 +32,9 @@
 
 ### Fail-closed дизайн клиента и выбор приложений
 - `pf`-якорь (`com.apple/claude-tunnel`) блокирует прямой исходящий трафик к диапазонам Anthropic: IPv4 `160.79.104.0/23` и IPv6 `2607:6bc0::/48`.
-- PAC-файл отдаёт для доменов Claude только `PROXY 127.0.0.1:17890` **без fallback на `DIRECT`**; не-HTTPS/WSS схемы, локальные имена (`.localhost`, `.local`, `.ts.net`, `localhost`, короткие имена) и приватные/loopback IP-литералы идут `DIRECT` без вызова `dnsResolve()`. Прочие публичные HTTPS/WSS хосты получают `PROXY 127.0.0.1:17890; DIRECT`.
-- Поприложенческая маршрутизация (`cl_should_tunnel` в `specs/client_rules.t27`, `internal/appcfg`, `internal/procid`, `internal/forward`): состояние чекбоксов «Через туннель:» сохраняется в `apps.json` (`Antigravity`, `Claude`, `Codex`, `ChatGPT`, `Gemini` включены по умолчанию = `CL_APP_DEFAULT`; `Google Chrome` включается вручную). Выбранный трафик идёт строго fail-closed через туннель (без fallback на `DIRECT`); невыбранный в `forward` идёт напрямую с проверкой `AllowDirectAddr` против SSRF. Собственные проверки клиента (`CL_PROC_SELF`) всегда идут через туннель.
+- PAC-файл отдаёт для доменов Claude (`claude.ai`, `claude.com`, `anthropic.com`) и Orca (`orca.dev`, `onorca.dev`) только `PROXY 127.0.0.1:17890` **без fallback на `DIRECT`**; не-HTTPS/WSS схемы, локальные имена (`.localhost`, `.local`, `.ts.net`, `localhost`, короткие имена) и приватные/loopback IP-литералы идут `DIRECT` без вызова `dnsResolve()`. Прочие публичные HTTPS/WSS хосты получают `PROXY 127.0.0.1:17890; DIRECT`.
+- Поприложенческая маршрутизация (`cl_should_tunnel` в `specs/client_rules.t27`, `internal/appcfg`, `internal/procid`, `internal/forward`): состояние чекбоксов «Через туннель:» сохраняется в `apps.json` (`Antigravity`, `Orca`, `Claude`, `Codex`, `ChatGPT`, `Gemini` включены по умолчанию = `CL_APP_DEFAULT`; опциональные браузеры `Google Chrome`, `Comet`, `BrowserClaw`, `BrowserOS`, `BrowserOS neo`, `Firefox` по умолчанию выключены). Выбранный трафик идёт строго fail-closed через туннель (без fallback на `DIRECT`); невыбранный в `forward` идёт напрямую с проверкой `AllowDirectAddr` против SSRF. Собственные проверки клиента (`CL_PROC_SELF`) всегда идут через туннель. Домены `orca.dev`/`onorca.dev` в `DomainAppMask` сопоставляются отдельно с `CL_APP_ORCA` (не смешивать с `CL_APP_CLAUDE` через `PACHostMatches`).
+- Классификация браузеров (`internal/procid`): `Tor Browser` и `Mullvad Browser` явно исключаются до `Firefox` (возвращают `CL_PROC_OTHER`), чтобы их бинарник `firefox` не попадал под чекбокс `Firefox`. Гибридный запуск `BrowserClaw` + `BrowserOS neo` (`CL_PROC_BROWSERCLAW_NEO`) туннелируется, если включён `BrowserClaw` **или** `BrowserOS neo` (и не срабатывает от `BrowserOS`).
 - Обратимые CLI-конфиги (`~/.claude/settings.json`, `~/.codex/config.toml` с учётом произвольных `[table]`-заголовков, `~/.gemini/.env`): клиент никогда не создаёт отсутствующие каталоги `~/.codex` и `~/.gemini`, хранит `.orig` и state-запись, и при «Выключить» / `-uninstall` или снятии ручной галочки не затирает ручные правки пользователя.
 - Распознавание процесса на macOS (`internal/procid`): в `netstat -anv -p tcp` имена процессов содержат пробелы и обрезаются до 16 символов, а также присутствуют парные серверные сокеты (`local` с портом прокси). Парсер берёт только клиентские `ESTABLISHED`-сокеты (`foreign` = порт прокси) и уточняет путь через `ps -p <pid> -o args=`; `cmdline` никогда не пишется в лог.
 - Клиент не меняет системные настройки при флаге `-no-system`, переменной окружения `CLAUDE_TUNNEL_NO_SYSTEM`, наличии серверного state-каталога (`ClaudeTunnelServer`) или запуске из App Translocation / read-only тома.
@@ -93,11 +94,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.8.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.9.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.8.0.dmg
-NO_SEED=1 VERSION=0.8.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.9.0.dmg
+NO_SEED=1 VERSION=0.9.0 bash scripts/build-windows.sh
 ```
 
 ---

@@ -33,22 +33,35 @@ const (
 )
 
 type appsJSON struct {
-	Chrome      bool `json:"chrome"`
-	Antigravity bool `json:"antigravity"`
-	Claude      bool `json:"claude"`
-	Codex       bool `json:"codex"`
-	ChatGPT     bool `json:"chatgpt"`
-	Gemini      bool `json:"gemini"`
+	Chrome       bool  `json:"chrome"`
+	Comet        bool  `json:"comet"`
+	BrowserClaw  bool  `json:"browserclaw"`
+	BrowserOS    bool  `json:"browseros"`
+	BrowserOSNeo bool  `json:"browseros_neo"`
+	Firefox      bool  `json:"firefox"`
+	Antigravity  bool  `json:"antigravity"`
+	Orca         *bool `json:"orca"`
+	Claude       bool  `json:"claude"`
+	Codex        bool  `json:"codex"`
+	ChatGPT      bool  `json:"chatgpt"`
+	Gemini       bool  `json:"gemini"`
 }
 
 func maskToJSON(mask uint32) appsJSON {
+	orcaOn := mask&rules.AppOrca != 0
 	return appsJSON{
-		Chrome:      mask&rules.AppChrome != 0,
-		Antigravity: mask&rules.AppAntigravity != 0,
-		Claude:      mask&rules.AppClaude != 0,
-		Codex:       mask&rules.AppCodex != 0,
-		ChatGPT:     mask&rules.AppChatGPT != 0,
-		Gemini:      mask&rules.AppGemini != 0,
+		Chrome:       mask&rules.AppChrome != 0,
+		Comet:        mask&rules.AppComet != 0,
+		BrowserClaw:  mask&rules.AppBrowserClaw != 0,
+		BrowserOS:    mask&rules.AppBrowserOS != 0,
+		BrowserOSNeo: mask&rules.AppBrowserOSNeo != 0,
+		Firefox:      mask&rules.AppFirefox != 0,
+		Antigravity:  mask&rules.AppAntigravity != 0,
+		Orca:         &orcaOn,
+		Claude:       mask&rules.AppClaude != 0,
+		Codex:        mask&rules.AppCodex != 0,
+		ChatGPT:      mask&rules.AppChatGPT != 0,
+		Gemini:       mask&rules.AppGemini != 0,
 	}
 }
 
@@ -57,8 +70,26 @@ func jsonToMask(a appsJSON) uint32 {
 	if a.Chrome {
 		mask |= rules.AppChrome
 	}
+	if a.Comet {
+		mask |= rules.AppComet
+	}
+	if a.BrowserClaw {
+		mask |= rules.AppBrowserClaw
+	}
+	if a.BrowserOS {
+		mask |= rules.AppBrowserOS
+	}
+	if a.BrowserOSNeo {
+		mask |= rules.AppBrowserOSNeo
+	}
+	if a.Firefox {
+		mask |= rules.AppFirefox
+	}
 	if a.Antigravity {
 		mask |= rules.AppAntigravity
+	}
+	if a.Orca == nil || *a.Orca {
+		mask |= rules.AppOrca
 	}
 	if a.Claude {
 		mask |= rules.AppClaude
@@ -106,6 +137,15 @@ func SaveMask(path string, mask uint32) error {
 }
 
 var (
+	claudeDomains = []string{
+		"claude.ai",
+		"claude.com",
+		"anthropic.com",
+	}
+	orcaDomains = []string{
+		"orca.dev",
+		"onorca.dev",
+	}
 	antigravityDomains = []string{
 		"antigravity.google",
 		"daily-cloudcode-pa.googleapis.com",
@@ -151,10 +191,13 @@ func hostMatchesAny(normHost string, domains []string) bool {
 // set all matching bits.
 func DomainAppMask(host string) uint32 {
 	var mask uint32
-	if rules.PACHostMatches(host) {
+	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if hostMatchesAny(h, claudeDomains) {
 		mask |= rules.AppClaude
 	}
-	h := strings.TrimSuffix(strings.ToLower(host), ".")
+	if hostMatchesAny(h, orcaDomains) {
+		mask |= rules.AppOrca
+	}
 	if hostMatchesAny(h, antigravityDomains) {
 		mask |= rules.AppAntigravity
 	}

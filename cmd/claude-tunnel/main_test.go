@@ -440,7 +440,13 @@ func TestMenuSpecs(t *testing.T) {
 		checked bool
 	}{
 		{togChrome, "Google Chrome", false},
+		{togComet, "Comet", false},
+		{togBrowserClaw, "BrowserClaw", false},
+		{togBrowserOS, "BrowserOS", false},
+		{togBrowserOSNeo, "BrowserOS neo", false},
+		{togFirefox, "Firefox", false},
 		{togAntigravity, "Antigravity", true},
+		{togOrca, "Orca", true},
 		{togClaude, "Claude", true},
 		{togCodex, "Codex", true},
 		{togChatGPT, "ChatGPT", true},
@@ -1106,6 +1112,37 @@ func TestClientToggleApp(t *testing.T) {
 	}
 	if b, _ := os.ReadFile(codexCfg); strings.Contains(string(b), "respect_system_proxy") {
 		t.Fatalf("codex config not restored after toggle off:\n%s", b)
+	}
+
+	// Toggle Firefox ON.
+	c.toggleApp(togFirefox)
+	h.mu.Lock()
+	firefoxChecked := h.toggles[togFirefox]
+	h.mu.Unlock()
+	if !firefoxChecked {
+		t.Fatal("fakeHandle toggle Firefox not checked")
+	}
+	wantMask |= rules.AppFirefox
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask after firefox on = %d, want %d", got, wantMask)
+	}
+	if saved, err := appcfg.LoadMask(appsPath); err != nil || saved != wantMask {
+		t.Fatalf("saved mask after firefox on = %d, %v; want %d", saved, err, wantMask)
+	}
+
+	// Toggle Orca OFF and back ON.
+	c.toggleApp(togOrca)
+	wantMask &^= rules.AppOrca
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask after orca off = %d, want %d", got, wantMask)
+	}
+	if saved, err := appcfg.LoadMask(appsPath); err != nil || saved != wantMask {
+		t.Fatalf("saved mask after orca off = %d, %v; want %d", saved, err, wantMask)
+	}
+	c.toggleApp(togOrca)
+	wantMask |= rules.AppOrca
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask after orca on = %d, want %d", got, wantMask)
 	}
 
 	// Out-of-bounds index is a safe no-op.

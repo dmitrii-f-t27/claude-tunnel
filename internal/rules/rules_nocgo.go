@@ -122,23 +122,36 @@ const (
 
 // App bitmask and process kind constants (specs/client_rules.t27).
 const (
-	AppChrome      uint32 = pureCLAppChrome
-	AppAntigravity uint32 = pureCLAppAntigravity
-	AppClaude      uint32 = pureCLAppClaude
-	AppCodex       uint32 = pureCLAppCodex
-	AppChatGPT     uint32 = pureCLAppChatGPT
-	AppGemini      uint32 = pureCLAppGemini
-	AppAll         uint32 = pureCLAppAll
-	AppDefault     uint32 = pureCLAppDefault
+	AppChrome       uint32 = pureCLAppChrome
+	AppAntigravity  uint32 = pureCLAppAntigravity
+	AppClaude       uint32 = pureCLAppClaude
+	AppCodex        uint32 = pureCLAppCodex
+	AppChatGPT      uint32 = pureCLAppChatGPT
+	AppGemini       uint32 = pureCLAppGemini
+	AppComet        uint32 = pureCLAppComet
+	AppBrowserClaw  uint32 = pureCLAppBrowserClaw
+	AppBrowserOS    uint32 = pureCLAppBrowserOS
+	AppBrowserOSNeo uint32 = pureCLAppBrowserOSNeo
+	AppFirefox      uint32 = pureCLAppFirefox
+	AppOrca         uint32 = pureCLAppOrca
+	AppAll          uint32 = pureCLAppAll
+	AppDefault      uint32 = pureCLAppDefault
 
-	ProcOther       uint32 = pureCLProcOther
-	ProcSelf        uint32 = pureCLProcSelf
-	ProcChrome      uint32 = pureCLProcChrome
-	ProcAntigravity uint32 = pureCLProcAntigravity
-	ProcClaude      uint32 = pureCLProcClaude
-	ProcCodex       uint32 = pureCLProcCodex
-	ProcChatGPT     uint32 = pureCLProcChatGPT
-	ProcGemini      uint32 = pureCLProcGemini
+	ProcOther          uint32 = pureCLProcOther
+	ProcSelf           uint32 = pureCLProcSelf
+	ProcChrome         uint32 = pureCLProcChrome
+	ProcAntigravity    uint32 = pureCLProcAntigravity
+	ProcClaude         uint32 = pureCLProcClaude
+	ProcCodex          uint32 = pureCLProcCodex
+	ProcChatGPT        uint32 = pureCLProcChatGPT
+	ProcGemini         uint32 = pureCLProcGemini
+	ProcComet          uint32 = pureCLProcComet
+	ProcBrowserClaw    uint32 = pureCLProcBrowserClaw
+	ProcBrowserOS      uint32 = pureCLProcBrowserOS
+	ProcBrowserOSNeo   uint32 = pureCLProcBrowserOSNeo
+	ProcBrowserClawNeo uint32 = pureCLProcBrowserClawNeo
+	ProcFirefox        uint32 = pureCLProcFirefox
+	ProcOrca           uint32 = pureCLProcOrca
 )
 
 // ClientMayStart is the host-guard decision.

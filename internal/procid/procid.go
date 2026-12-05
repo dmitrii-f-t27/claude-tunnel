@@ -221,6 +221,40 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 		strings.Contains(cmdLower, "/google/chrome/") || base == "chrome" {
 		return rules.ProcChrome
 	}
+	// Exclude Tor Browser and Mullvad Browser before Firefox so they never match ProcFirefox.
+	if strings.Contains(cmdLower, "tor browser") || strings.Contains(cmdLower, "torbrowser") ||
+		strings.Contains(cmdLower, "mullvad browser") || strings.Contains(procLower, "tor browser") ||
+		strings.Contains(procLower, "mullvad browser") {
+		return rules.ProcOther
+	}
+	if strings.Contains(cmdLower, "/comet.app/") || strings.Contains(cmdLower, "/perplexity/comet/") ||
+		strings.Contains(cmdLower, "/comet/application/") || base == "comet" || procLower == "comet" ||
+		strings.HasPrefix(procLower, "comet helper") {
+		return rules.ProcComet
+	}
+	hasBrowserClaw := strings.Contains(cmdLower, "/browserclaw.app/") || strings.Contains(cmdLower, "/browserclaw/") ||
+		base == "browserclaw" || procLower == "browserclaw"
+	hasBrowserOSNeo := strings.Contains(cmdLower, "/browseros neo.app/") || strings.Contains(cmdLower, "browseros neo") ||
+		strings.Contains(cmdLower, "browseros-neo") || base == "browseros neo" || base == "browseros-neo" ||
+		procLower == "browseros neo" || strings.HasPrefix(procLower, "browseros neo")
+	if hasBrowserClaw && hasBrowserOSNeo {
+		return rules.ProcBrowserClawNeo
+	}
+	if hasBrowserClaw {
+		return rules.ProcBrowserClaw
+	}
+	if hasBrowserOSNeo {
+		return rules.ProcBrowserOSNeo
+	}
+	if strings.Contains(cmdLower, "/browseros.app/") || strings.Contains(cmdLower, "/browseros/") ||
+		base == "browseros" || procLower == "browseros" || strings.HasPrefix(procLower, "browseros helper") {
+		return rules.ProcBrowserOS
+	}
+	if strings.Contains(cmdLower, "/firefox.app/") || strings.Contains(cmdLower, "/firefox developer edition.app/") ||
+		strings.Contains(cmdLower, "/firefox nightly.app/") || strings.Contains(cmdLower, "/mozilla firefox/") ||
+		base == "firefox" || procLower == "firefox" {
+		return rules.ProcFirefox
+	}
 	if strings.Contains(cmdLower, "/antigravity.app/") || strings.Contains(cmdLower, "/antigravity/") ||
 		base == "agy" || base == "antigravity" {
 		return rules.ProcAntigravity
@@ -236,6 +270,13 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 	}
 	if strings.Contains(cmdLower, "/gemini.app/") || base == "gemini" {
 		return rules.ProcGemini
+	}
+	if strings.Contains(cmdLower, "/orca.app/") || strings.Contains(cmdLower, "/application support/orca/") ||
+		strings.Contains(cmdLower, "/programs/orca/") || strings.Contains(cmdLower, "/orca/orca.exe") ||
+		base == "orca" || base == "orca-sidecar" || base == "orca agents" ||
+		procLower == "orca" || procLower == "orca-sidecar" ||
+		strings.HasPrefix(procLower, "orca helper") || strings.HasPrefix(procLower, "orca agents") {
+		return rules.ProcOrca
 	}
 	if base == "node" || base == "bun" {
 		if strings.Contains(cmdLower, "@anthropic-ai/claude-code") {

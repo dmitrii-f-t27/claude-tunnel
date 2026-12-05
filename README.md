@@ -19,8 +19,9 @@ archived as `TernaraTunnel-Windows-x64.zip`):
 
 - Claude Code gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.claude/settings.json`. When `~/.codex` or `~/.gemini` already exist, Codex CLI gets `respect_system_proxy = true` in `~/.codex/config.toml` (`[features]`) and Gemini CLI gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.gemini/.env` according to their menu checkboxes; «Выключить» / `-uninstall` restores all modified configs.
 - Every network service gets the PAC file. Claude hosts (`claude.ai`, `claude.com`,
-  `anthropic.com` and their subdomains) get only `PROXY 127.0.0.1:17890`, with no `DIRECT`
-  fallback: when the tunnel is down they fail instead of going direct. Non-HTTPS/WSS schemes,
+  `anthropic.com`) and Orca hosts (`orca.dev`, `onorca.dev`, including subdomains) get only
+  `PROXY 127.0.0.1:17890`, with no `DIRECT` fallback: when the tunnel is down they fail
+  instead of going direct. Non-HTTPS/WSS schemes,
   local hostnames (`.localhost`, `.local`, `.ts.net`, `localhost`, plain hostnames), and
   loopback/private/CGNAT/link-local IP literals go `DIRECT` without calling `dnsResolve()`.
   Other public HTTPS/WSS hosts get `PROXY 127.0.0.1:17890; DIRECT`, and the local forwarder
@@ -93,9 +94,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.8.0 bash scripts/build.sh
+VERSION=0.9.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.8.0 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.9.0 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/Claude-Tunnel-<version>.dmg`) comes only from an
@@ -103,10 +104,10 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address or a host list.
 
 ```
-NO_SEED=1 VERSION=0.8.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.9.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.8.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.9.0.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):
@@ -122,7 +123,7 @@ The client is universal (arm64 and x86_64), the server arm64; both are signed ad
 
 Client (`Claude: OK` / `Claude: НЕТ`):
 
-- «Через туннель:» checkboxes — per-app routing persisted in `apps.json` (`Antigravity`, `Claude`, `Codex`, `ChatGPT`, `Gemini` enabled by default; `Google Chrome` opt-in off by default, sending Chrome's AI domains when off and all HTTPS/WSS Chrome traffic when on). Self-checks always tunnel.
+- «Через туннель:» checkboxes — per-app routing persisted in `apps.json` (`Antigravity`, `Orca`, `Claude`, `Codex`, `ChatGPT`, `Gemini` enabled by default; `Google Chrome`, `Comet`, `BrowserClaw`, `BrowserOS`, `BrowserOS neo`, `Firefox` opt-in off by default, sending only enabled AI/Orca domains when off and all HTTPS/WSS browser traffic when on). Self-checks always tunnel.
 - «Переподключить» — restart the tailnet node.
 - «Проверить» — run every check now.
 - «Скопировать отчёт» — copy a report without keys or passwords.

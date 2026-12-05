@@ -18,10 +18,10 @@
    Constants
    ------------------------------------------------------- */
 
-#define PAC_DOMAIN_COUNT 3
-static const uint8_t PAC_DOMAIN_TEXT[32] = { 99, 108, 97, 117, 100, 101, 46, 97, 105, 99, 108, 97, 117, 100, 101, 46, 99, 111, 109, 97, 110, 116, 104, 114, 111, 112, 105, 99, 46, 99, 111, 109 };
-static const uint32_t PAC_DOMAIN_OFFSETS[3] = { 0, 9, 19 };
-static const uint32_t PAC_DOMAIN_LENGTHS[3] = { 9, 10, 13 };
+#define PAC_DOMAIN_COUNT 5
+static const uint8_t PAC_DOMAIN_TEXT[50] = { 99, 108, 97, 117, 100, 101, 46, 97, 105, 99, 108, 97, 117, 100, 101, 46, 99, 111, 109, 97, 110, 116, 104, 114, 111, 112, 105, 99, 46, 99, 111, 109, 111, 114, 99, 97, 46, 100, 101, 118, 111, 110, 111, 114, 99, 97, 46, 100, 101, 118 };
+static const uint32_t PAC_DOMAIN_OFFSETS[5] = { 0, 9, 19, 32, 40 };
+static const uint32_t PAC_DOMAIN_LENGTHS[5] = { 9, 10, 13, 8, 10 };
 #define PAC_HOST_MAX 256
 
 /* -------------------------------------------------------
@@ -114,11 +114,13 @@ bool pac_host_matches(uint8_t host[static 256], uint32_t len) {
    ------------------------------------------------------- */
 
 void test_pac_domain_table(void) {
-    assert((pac_domain_count() == 3));
+    assert((pac_domain_count() == 5));
     assert((pac_domain_len(0) == 9));
     assert((pac_domain_len(1) == 10));
     assert((pac_domain_len(2) == 13));
-    assert((pac_domain_len(3) == 0));
+    assert((pac_domain_len(3) == 8));
+    assert((pac_domain_len(4) == 10));
+    assert((pac_domain_len(5) == 0));
     assert((pac_domain_byte(0, 0) == 99));
     assert((pac_domain_byte(0, 6) == 46));
     assert((pac_domain_byte(0, 8) == 105));
@@ -128,7 +130,15 @@ void test_pac_domain_table(void) {
     assert((pac_domain_byte(2, 0) == 97));
     assert((pac_domain_byte(2, 12) == 109));
     assert((pac_domain_byte(2, 13) == 0));
-    assert((pac_domain_byte(3, 0) == 0));
+    assert((pac_domain_byte(3, 0) == 111));
+    assert((pac_domain_byte(3, 4) == 46));
+    assert((pac_domain_byte(3, 7) == 118));
+    assert((pac_domain_byte(3, 8) == 0));
+    assert((pac_domain_byte(4, 0) == 111));
+    assert((pac_domain_byte(4, 1) == 110));
+    assert((pac_domain_byte(4, 9) == 118));
+    assert((pac_domain_byte(4, 10) == 0));
+    assert((pac_domain_byte(5, 0) == 0));
     assert((pac_lower(65) == 97));
     assert((pac_lower(90) == 122));
     assert((pac_lower(64) == 64));
@@ -170,6 +180,58 @@ void test_pac_host_rule(void) {
     assert((pac_host_matches(h, 9) == true));
     assert((pac_host_matches(h, 257) == false));
     assert((pac_host_matches(h, 300) == false));
+    uint8_t o[256] = { [0 ... (256) - 1] = 0 };
+    o[0] = 111;
+    o[1] = 114;
+    o[2] = 99;
+    o[3] = 97;
+    o[4] = 46;
+    o[5] = 100;
+    o[6] = 101;
+    o[7] = 118;
+    assert((pac_host_matches(o, 8) == true));
+    o[0] = 97;
+    o[1] = 112;
+    o[2] = 112;
+    o[3] = 46;
+    o[4] = 111;
+    o[5] = 114;
+    o[6] = 99;
+    o[7] = 97;
+    o[8] = 46;
+    o[9] = 100;
+    o[10] = 101;
+    o[11] = 118;
+    assert((pac_host_matches(o, 12) == true));
+    o[0] = 108;
+    o[1] = 111;
+    o[2] = 103;
+    o[3] = 105;
+    o[4] = 110;
+    o[5] = 46;
+    o[6] = 111;
+    o[7] = 110;
+    o[8] = 111;
+    o[9] = 114;
+    o[10] = 99;
+    o[11] = 97;
+    o[12] = 46;
+    o[13] = 100;
+    o[14] = 101;
+    o[15] = 118;
+    assert((pac_host_matches(o, 16) == true));
+    o[0] = 110;
+    o[1] = 111;
+    o[2] = 116;
+    o[3] = 111;
+    o[4] = 114;
+    o[5] = 99;
+    o[6] = 97;
+    o[7] = 46;
+    o[8] = 100;
+    o[9] = 101;
+    o[10] = 118;
+    assert((pac_host_matches(o, 11) == false));
 }
 
 void test_pac_subdomains(void) {

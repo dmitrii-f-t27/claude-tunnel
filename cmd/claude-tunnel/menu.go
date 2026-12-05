@@ -45,7 +45,13 @@ const (
 // Client menu app toggles. Order must match clientToggles.
 const (
 	togChrome = iota
+	togComet
+	togBrowserClaw
+	togBrowserOS
+	togBrowserOSNeo
+	togFirefox
 	togAntigravity
+	togOrca
 	togClaude
 	togCodex
 	togChatGPT
@@ -58,7 +64,13 @@ var clientToggles = []struct {
 	bit   uint32
 }{
 	{title: "Google Chrome", bit: rules.AppChrome},
+	{title: "Comet", bit: rules.AppComet},
+	{title: "BrowserClaw", bit: rules.AppBrowserClaw},
+	{title: "BrowserOS", bit: rules.AppBrowserOS},
+	{title: "BrowserOS neo", bit: rules.AppBrowserOSNeo},
+	{title: "Firefox", bit: rules.AppFirefox},
 	{title: "Antigravity", bit: rules.AppAntigravity},
+	{title: "Orca", bit: rules.AppOrca},
 	{title: "Claude", bit: rules.AppClaude},
 	{title: "Codex", bit: rules.AppCodex},
 	{title: "ChatGPT", bit: rules.AppChatGPT},

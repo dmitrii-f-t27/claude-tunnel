@@ -27,7 +27,7 @@ func TestLoadSaveMask(t *testing.T) {
 	}
 
 	// Save custom mask and verify explicit booleans and permissions.
-	want := rules.AppChrome | rules.AppClaude | rules.AppCodex
+	want := rules.AppChrome | rules.AppComet | rules.AppBrowserClaw | rules.AppBrowserOS | rules.AppBrowserOSNeo | rules.AppFirefox | rules.AppClaude | rules.AppCodex
 	if err := SaveMask(path, want|0x8000); err != nil {
 		t.Fatalf("SaveMask: %v", err)
 	}
@@ -46,7 +46,7 @@ func TestLoadSaveMask(t *testing.T) {
 	if err := json.Unmarshal(raw, &obj); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{"chrome", "antigravity", "claude", "codex", "chatgpt", "gemini"} {
+	for _, key := range []string{"chrome", "comet", "browserclaw", "browseros", "browseros_neo", "firefox", "antigravity", "orca", "claude", "codex", "chatgpt", "gemini"} {
 		v, ok := obj[key]
 		if !ok {
 			t.Fatalf("apps.json missing key %q: %s", key, raw)
@@ -55,6 +55,9 @@ func TestLoadSaveMask(t *testing.T) {
 			t.Fatalf("apps.json[%q] not bool: %T", key, v)
 		}
 	}
+	if obj["orca"] != false {
+		t.Fatalf("apps.json[orca] = %v, want false when AppOrca unset", obj["orca"])
+	}
 
 	got, err := LoadMask(path)
 	if err != nil {
@@ -62,6 +65,24 @@ func TestLoadSaveMask(t *testing.T) {
 	}
 	if got != want {
 		t.Fatalf("LoadMask saved = %d, want %d", got, want)
+	}
+
+	// Round-trip of all 12 bits.
+	if err := SaveMask(path, rules.AppAll); err != nil {
+		t.Fatalf("SaveMask AppAll: %v", err)
+	}
+	if gotAll, err := LoadMask(path); err != nil || gotAll != rules.AppAll {
+		t.Fatalf("LoadMask AppAll = %d, %v; want %d", gotAll, err, rules.AppAll)
+	}
+
+	// Legacy JSON without "orca" defaults Orca ON (AppOrca) and keeps 5 new browsers OFF.
+	legacy := `{"chrome":true,"antigravity":false,"claude":true,"codex":true,"chatgpt":false,"gemini":true}`
+	if err := os.WriteFile(path, []byte(legacy), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	wantLegacy := rules.AppChrome | rules.AppOrca | rules.AppClaude | rules.AppCodex | rules.AppGemini
+	if gotLegacy, err := LoadMask(path); err != nil || gotLegacy != wantLegacy {
+		t.Fatalf("LoadMask legacy = %d, %v; want %d", gotLegacy, err, wantLegacy)
 	}
 
 	// Invalid JSON returns error.
@@ -87,6 +108,11 @@ func TestDomainAppMask(t *testing.T) {
 		{"claude.ai", rules.AppClaude},
 		{"API.Anthropic.com.", rules.AppClaude},
 		{"claude.com", rules.AppClaude},
+		{"orca.dev", rules.AppOrca},
+		{"connector.orca.dev", rules.AppOrca},
+		{"onorca.dev", rules.AppOrca},
+		{"login.onorca.dev.", rules.AppOrca},
+		{"notorca.dev", 0},
 		{"antigravity.google", rules.AppAntigravity},
 		{"sub.antigravity.google.", rules.AppAntigravity},
 		{"daily-cloudcode-pa.googleapis.com", rules.AppAntigravity},
