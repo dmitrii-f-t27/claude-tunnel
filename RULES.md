@@ -48,6 +48,7 @@
 - «Выключить» останавливает приём и закрывает активные прокси-соединения, оставляя узел tailnet и пункт меню со статусом `CTS выкл`; «Выход» выгружает `launchd`-задачу (`launchctl bootout`) и завершает сервер.
 - Окно удержания активного статуса прокси и зелёной иконки: `SV_ACTIVE_GRACE_SEC = 75` сек (больше 60-секундного цикла `WatchEvery = 12` по 5 сек у клиента, чтобы индикатор не мигал раз в минуту при подключённом клиенте).
 - Поклиентская блокировка и метки (`specs/server_rules.t27`, `internal/clientacl`, `internal/geoip`, `internal/proxy`): `clients.json` хранит блокировки по IPv4/IPv6 (`ExtraIPs`) и пользовательские метки; `AllowPeer` отказывает с `403` до DNS-резолва и **не** обновляет `LastActivity`/`lastSeenNano` (заблокированные попытки не зажигают зелёный значок). `ClosePeer`, `Prompt` и `pbcopy` вызываются строго вне `serverCtl.mu`. Асинхронный `geoip.Resolver` не блокирует `pollStatus` и использует DERP-справочник как fallback.
+- Мульти-мост РФ (`internal/bridge`, `cmd/claude-tunnel-bridge`, `deploy/bridge/`, `specs/client_rules.t27`, `specs/server_rules.t27`): stateless HTTPS:443 / RFC 6455 WebSocket-реле (Yandex Cloud Serverless Containers, VK Cloud, Caddy/Nginx) без зависимостей сверх stdlib (`CGO_ENABLED=0`). Сервер `CTS` держит по `4` тёплых исходящих `/v1/provider`-соединения (`DefaultStandbyPerBridge`) на каждый активный мост и передаёт реальный `client_ip` (`X-Forwarded-For`) в `proxy.Server.ServeConn` для поклиентских ACL, статистики и GeoIP. Клиент гоняет все активные мосты параллельно (`ClientDialer.Dial`, 6 сек на мост) с приоритетом Tailscale (`cl_try_ts_first`, 4 сек таймаут при наличии мостов) или прямым выбором моста, строго fail-closed при отказе всех маршрутов; ключи `bridges.json` не попадают в логи, отчёты (`report.Redact`) и `NO_SEED=1`-образы (`make-dmg.sh`, `scrub-check.sh`).
 
 ### macOS `fyne.io/systray` и `codesign`
 - `fyne.io/systray` (`v1.12.2`, `systray_darwin.go`) паникует при `SetIcon(nil)` или `SetIcon([]byte{})` из-за обращения к `&iconBytes[0]` — для снятия иконки трея передавать `[]byte{0}`.
@@ -55,16 +56,17 @@
 - **Текстовый ввод (`ui.Prompt`)**: вызывать чистый `/usr/bin/osascript -e 'text returned of (display dialog ...)'` без `System Events` (чтобы не требовать прав Accessibility) и безопасно экранировать `\`, `"`, `\r`, `\n`.
 - **Мелкий футер меню (`internal/ui/footer_darwin.go`)**: стилизация `11pt` (`[NSFont smallSystemFontSize]`) делается через KVC `[delegate valueForKey:@"menu"]` в `@try/@catch` и `dispatch_async(dispatch_get_main_queue(), ...)` (никогда не `dispatch_sync`, чтобы не блокироваться без `CFRunLoop` в `go test`).
 - Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
+- Иконки приложений (зелёная `T` в тёмном сквиркле `#0F172A`→`#0D281E`) рендерятся аналитически (`internal/ui/appicon.go`, `cmd/gen-app-icon`) без бинарных ассетов в git: `scripts/build.sh` создаёт `AppIcon.icns` через `iconutil` и укладывает его в оба `.app` до `codesign`; `scripts/build-windows.sh` временно генерирует `rsrc_windows_amd64.syso` (`.rsrc` COFF для `T.exe` с `256` PNG + `48/32/16` DIB и удаляет `.syso` сразу после линковки; `*.syso` в `.gitignore`). `verify-bundle.sh`, `make-dmg.sh` и `build-windows.sh` проверяют наличие иконок (`CFBundleIconFile=AppIcon`, `AppIcon.icns`, непустую секцию `.rsrc` и `DataDirectory[2]`).
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
 ### Нативный Windows 10/11 x64 клиент (`CGO_ENABLED=0`, `T.exe`)
 - Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): для клиента — 3-цветная буква `T` (зелёная `#28CD41`, жёлтая `#FFC400` с микро-ореолом, серая `#8E8E93`), для сервера — галочка. `SetTitle` на Windows не перезаписывает tooltip, статусы задаются через `SetTooltip("T — ...")`, заголовки диалогов `MessageBoxW` — `"T"`.
 - Системная настройка (`internal/sysconf/apply_windows.go`, `internal/status/pac_windows.go`): PAC (`HKCU\...\Internet Settings\AutoConfigURL`) обновляется с вызовом WinINet `InternetSetOptionW` (`39`/`37`), автозапуск пишется в `HKCU\...\Run`, а правила Защитника Windows (`Claude Tunnel Block Direct IPv4` / `IPv6` на `160.79.104.0/23` и `2607:6bc0::/48`) ставятся/снимаются единым UAC-запросом через `ShellExecuteExW` (`runas`, `cmd.exe /d /c ...`, скрытое окно); проверка `FirewallRulesExist` выполняется через `netsh advfirewall firewall show rule` без прав администратора.
 - Идентификация локальных процессов (`internal/procid/procid_windows.go`): чтение IPv4/IPv6-таблиц через `GetExtendedTcpTable` и пути `.exe` через `QueryFullProcessImageNameW` (для `node.exe`/`bun.exe` — командная строка через `NtQueryInformationProcess` `ProcessCommandLineInformation = 60` с проверкой границ буфера), учёт путей с пробелами без кавычек и распознавание `T.exe` / `TernaraTunnel.exe` / `Claude Tunnel.exe` как `CL_PROC_SELF`.
-- Буфер обмена (`pbcopy` в `cmd/claude-tunnel/platform_windows.go`): UTF-16 `CF_UNICODETEXT` с `CRLF` через `RtlMoveMemory` (без `clip.exe`, чтобы не портить кириллицу в отчётах).
+- Буфер обмена (`pbcopy`/`pbpaste` в `cmd/claude-tunnel/platform_windows.go`): UTF-16 `CF_UNICODETEXT` с `CRLF` через `RtlMoveMemory` (чтение через `IsClipboardFormatAvailable`/`GetClipboardData`/`GlobalSize` до 1 MiB + `defer GlobalUnlock`, без `GlobalFree`; запись без `clip.exe`, чтобы не портить кириллицу в отчётах).
 
 ### Публичный экспорт и гигиена секретов
-- `build/seed/` (`tailscaled.state`, `forbidden-hosts`, `server-addr`) и seeded-сборки содержат учётные данные: их **нельзя** коммитить в git и **нельзя** включать в `.dmg` (`scripts/make-dmg.sh` проверяет отсутствие этих файлов).
+- `build/seed/` (`tailscaled.state`, `forbidden-hosts`, `server-addr`, `bridges.json`) и seeded-сборки содержат учётные данные: их **нельзя** коммитить в git и **нельзя** включать в `.dmg` (`scripts/make-dmg.sh` проверяет отсутствие этих файлов).
 - `scripts/export-public.sh` копирует все отслеживаемые/неигнорируемые файлы репозитория (включая `RULES.md`), кроме `docs/*` (кроме `docs/THIRD-PARTY.md`) и самого `scripts/export-public.sh`.
 - Любой экспортируемый файл должен проходить `scripts/scrub-check.sh` без исключений: никаких личных домашних каталогов, имён личных томов, реальных tailnet-имён (`*.ts.net`, кроме `example.ts.net`), реальных tailnet-адресов вне allowlist в `scripts/scrub-check.sh`, e-mail, 64-символьных hex-ключей или личных имён хостов.
 
@@ -94,11 +96,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.10.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.11.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.10.0.dmg
-NO_SEED=1 VERSION=0.10.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.11.0.dmg
+NO_SEED=1 VERSION=0.11.0 bash scripts/build-windows.sh
 ```
 
 ---

@@ -51,6 +51,8 @@ type Input struct {
 
 	TunnelOK  bool
 	TunnelErr string
+	Route     string
+	Bridges   []string
 
 	ExitIP      string
 	ExitCountry string
@@ -129,6 +131,12 @@ func Build(in Input) string {
 	} else {
 		line("Проверка туннеля: не работает: %s", orDash(in.TunnelErr))
 	}
+	if in.Route != "" {
+		line("Маршрут: %s", in.Route)
+	}
+	if len(in.Bridges) > 0 {
+		line("Мосты РФ: %s", strings.Join(in.Bridges, ", "))
+	}
 	if in.ExitIP != "" {
 		line("Выход: %s, %s", in.ExitIP, orDash(in.ExitCountry))
 	} else {
@@ -175,6 +183,9 @@ var redactions = []struct {
 	{regexp.MustCompile(`https://login\.tailscale\.com/\S*`), "[ссылка входа скрыта]"},
 	{regexp.MustCompile(`tskey-[A-Za-z0-9_-]*`), "[ключ скрыт]"},
 	{regexp.MustCompile(`(nodekey|privkey):[A-Za-z0-9+/=_-]*`), "$1:[скрыт]"},
+	{regexp.MustCompile(`ctbridge://[A-Za-z0-9+/=_-]*`), "ctbridge://[скрыто]"},
+	{regexp.MustCompile(`(?i)Bearer\s+\S+`), "Bearer [скрыто]"},
+	{regexp.MustCompile(`(?:https?|wss?)://\S+#\S+`), "[ссылка моста скрыта]"},
 	{regexp.MustCompile(`[A-Za-z0-9+/=_-]{40,}`), "[скрыто]"},
 }
 

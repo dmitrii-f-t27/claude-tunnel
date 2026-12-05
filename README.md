@@ -50,8 +50,8 @@ The decisions of the app are written in t27 specs in `specs/`:
 |---|---|
 | `proxy_rules.t27` | CONNECT verdicts (method, host, port 443, after resolve, after dial) and the address classes: which IPv4 and IPv6 addresses may be dialed; the listen port 8443 |
 | `pac_rules.t27` | the Claude domain list the PAC file is built from; a reference host rule that the tests use |
-| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, client tray icon (`cl_client_icon`: green/yellow/gray), line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision; the local ports 17890 and 17891 |
-| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done, plus per-client ACL verdicts (`sv_peer_allowed`, `sv_client_state`, `sv_show_unblock_all`) |
+| `client_rules.t27` | host guard, start gate and exit codes, when the system may be changed, mode and server-address precedence, PAC state of a service, client tray icon (`cl_client_icon`: green/yellow/gray), line codes, alerts and login offer, check cadence, auto-apply, what «Выключить» does, the bad place (translocated or on a read-only volume such as the mounted image), the server choice (with the default address: dial the server peer found by its hostname, an online one first), per-app bitmask and `cl_should_tunnel` routing decision, bridge fallback verdicts (`cl_should_probe_tunnel`, `cl_try_ts_first`); the local ports 17890 and 17891 |
+| `server_rules.t27` | the on/off/quit machine of the server menu, title and status codes, login offer, when the launchd job is written and unloaded, the start plan (serve, hand over to launchd, refuse a bad place), when a busy lock is a calm notice, the hand-over steps and when the hand-over is done, plus per-client ACL verdicts (`sv_peer_allowed`, `sv_client_state`, `sv_show_unblock_all`) and bridge copy button visibility (`sv_show_copy_bridges`) |
 
 `t27c gen-c` compiles each spec to C. `scripts/gen-rules.sh` writes the result to
 `internal/rules/<spec>.h` and `internal/rules/SPECS.sha256`, and runs every spec's own
@@ -64,8 +64,8 @@ the C was generated with.
 What stays in Go:
 
 - I/O and its ordering: tsnet, sockets, HTTP, the accept-retry backoff.
-- Platform I/O & UI: `networksetup`, `ioreg`, `netstat`/`ps` (macOS) vs WinINet registry + `InternetSetOptionW`, `MachineGuid`, `GetExtendedTcpTable`/`QueryFullProcessImageNameW`/`NtQueryInformationProcess`, `netsh advfirewall` via `ShellExecuteExW`, HKCU `Run` autostart, 32-bit DIB `.ico` tray icons, `MessageBoxW`, and UTF-16 `CF_UNICODETEXT` clipboard (`RtlMoveMemory`) (Windows).
-- Peer lookup (`findServer`, `defaultServerPeer`), launchctl hand-over on macOS, plists/shell scripts, report formatting & redaction, JSON/TOML/dotenv app configs (`apps.json`), per-client ACL/labels (`clients.json`, `internal/clientacl`), async GeoIP & DERP fallback (`internal/geoip`), and `osascript` input prompt (`internal/ui`).
+- Platform I/O & UI: `networksetup`, `ioreg`, `netstat`/`ps` (macOS) vs WinINet registry + `InternetSetOptionW`, `MachineGuid`, `GetExtendedTcpTable`/`QueryFullProcessImageNameW`/`NtQueryInformationProcess`, `netsh advfirewall` via `ShellExecuteExW`, HKCU `Run` autostart, 32-bit DIB `.ico` tray icons, `MessageBoxW`, and UTF-16 `CF_UNICODETEXT` clipboard (`RtlMoveMemory`) (Windows). App icons (`AppIcon.icns` via `iconutil` on macOS, `.rsrc` COFF `.syso` via `BuildWindowsIconSYSO` for `T.exe`) are generated analytically at build time (`cmd/gen-app-icon`, `internal/ui/appicon.go`) with no binary assets committed.
+- Peer lookup (`findServer`, `defaultServerPeer`), launchctl hand-over on macOS, plists/shell scripts, report formatting & redaction, JSON/TOML/dotenv app configs (`apps.json`), per-client ACL/labels (`clients.json`, `internal/clientacl`), async GeoIP & DERP fallback (`internal/geoip`), HTTPS/WebSocket multi-bridge relay (`internal/bridge`, `cmd/claude-tunnel-bridge`, `deploy/bridge/`, `bridges.json`), and `osascript` input prompt (`internal/ui`).
 - The Russian texts of the menus and dialogs.
 - The PAC JavaScript text, with its host rule, built from the t27 domain list.
 - The address strings with the port numbers (`internal/config`): the program listens and
@@ -96,20 +96,20 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.10.0 bash scripts/build.sh
+VERSION=0.11.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.10.0 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.11.0 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/Claude-Tunnel-<version>.dmg`) comes only from an
 unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh` refuses a
-bundle that holds a node state, a server address or a host list.
+bundle that holds a node state, a server address, bridge config or a host list.
 
 ```
-NO_SEED=1 VERSION=0.10.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.11.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.10.0.dmg
+bash scripts/make-dmg.sh --verify build/Claude-Tunnel-0.11.0.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):
@@ -128,6 +128,7 @@ Client (three-color `T` icon — tooltip `"T — Туннель работает
 - «Через туннель:» checkboxes — per-app routing persisted in `apps.json` (`Antigravity`, `Orca`, `Claude`, `Codex`, `ChatGPT`, `Gemini` enabled by default; `Google Chrome`, `Comet`, `BrowserClaw`, `BrowserOS`, `BrowserOS neo`, `Firefox` opt-in off by default, sending only enabled AI/Orca domains when off and all HTTPS/WSS browser traffic when on). Self-checks always tunnel.
 - «Переподключить» — restart the tailnet node.
 - «Проверить» — run every check now.
+- «Подключить мосты РФ (из буфера)» — import `ctbridge://...` or `https://...#secret` from clipboard into `bridges.json` for automatic fallback when direct Tailscale UDP/DERP paths fail (`cl_try_ts_first` / `cl_should_probe_tunnel`).
 - «Скопировать отчёт» — copy a report without keys or passwords.
 - «Установить защиту» — shown only when the protection is missing.
 - «Выключить» — restore the system settings and quit.
@@ -145,6 +146,8 @@ current path, loads it and exits, and the launchd job serves. Opened again while
 only shows a notice. It refuses to run from the mounted image or a translocated path.
 
 - «Разрешить всех отключённых» — shown when at least one client is blocked; unblocks all while keeping labels.
+- «Подключить мост РФ (Yandex / VK)…» — configure an HTTPS/WebSocket relay (`cmd/claude-tunnel-bridge`, `deploy/bridge/`) and copy `BRIDGE_SECRET` + client `ctbridge://...` link to clipboard.
+- «Скопировать ключ мостов для клиента» — shown when at least one bridge is active (`sv_show_copy_bridges`); copies `ctbridge://...` share link.
 - «Выключить» — stop serving: open connections are closed and new ones refused; the node
   and the icon stay. «Включить» serves again; a restart of the program also does.
 - «Выход» — unload the server's launchd job and quit, so launchd does not start it again

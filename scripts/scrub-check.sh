@@ -94,7 +94,7 @@ forbidden_names() {
 		IFS=/ read -ra parts <<<"$p"
 		for c in "${parts[@]}"; do
 			case "$c" in
-			tailscaled.state | forbidden-hosts | server-addr | *.zip | *.dmg | *.app | *.state)
+			tailscaled.state | forbidden-hosts | server-addr | bridges.json | *.zip | *.dmg | *.app | *.state)
 				printf '%s:name: forbidden file name\n' "$p"
 				break
 				;;

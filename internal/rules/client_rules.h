@@ -103,6 +103,8 @@ bool cl_prefers(bool cand_online, bool best_online);
 uint32_t cl_browser_app_bits(uint32_t proc_kind);
 uint32_t cl_proc_app_bit(uint32_t proc_kind);
 bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app);
+bool cl_should_probe_tunnel(bool ts_running, bool has_bridges);
+bool cl_try_ts_first(bool ts_running, bool has_bridges);
 
 /* -------------------------------------------------------
    Function implementations
@@ -313,6 +315,14 @@ bool cl_should_tunnel(uint32_t mask, uint32_t proc_kind, uint32_t domain_app) {
         return ((mask & bit) != 0);
     }
     return ((domain_app != 0) && ((mask & domain_app) != 0));
+}
+
+bool cl_should_probe_tunnel(bool ts_running, bool has_bridges) {
+    return (ts_running || has_bridges);
+}
+
+bool cl_try_ts_first(bool ts_running, bool has_bridges) {
+    return (ts_running || (has_bridges == false));
 }
 
 /* -------------------------------------------------------
@@ -578,6 +588,17 @@ void test_cl_client_icon_table(void) {
     assert((cl_client_icon(true, true, true, true) == CL_ICON_GREEN));
 }
 
+void test_cl_bridge_routing(void) {
+    assert((cl_should_probe_tunnel(false, false) == false));
+    assert((cl_should_probe_tunnel(false, true) == true));
+    assert((cl_should_probe_tunnel(true, false) == true));
+    assert((cl_should_probe_tunnel(true, true) == true));
+    assert((cl_try_ts_first(false, false) == true));
+    assert((cl_try_ts_first(false, true) == false));
+    assert((cl_try_ts_first(true, false) == true));
+    assert((cl_try_ts_first(true, true) == true));
+}
+
 
 /* -------------------------------------------------------
    Test runner (compile with -DT27_TEST_MAIN to execute)
@@ -595,7 +616,8 @@ int main(void) {
     test_cl_place_and_dial_rules();
     test_cl_app_routing();
     test_cl_client_icon_table();
-    printf("All %d tests passed.\n", 9);
+    test_cl_bridge_routing();
+    printf("All %d tests passed.\n", 10);
     return 0;
 }
 #endif /* T27_TEST_MAIN */

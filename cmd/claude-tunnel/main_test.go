@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"claude-tunnel/internal/appcfg"
+	"claude-tunnel/internal/bridge"
 	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/geoip"
@@ -438,7 +439,7 @@ func TestViewParity(t *testing.T) {
 func TestMenuSpecs(t *testing.T) {
 	nop := func() {}
 	var toggled []int
-	cs := clientSpec(rules.AppDefault, func(i int) { toggled = append(toggled, i) }, nop, nop, nop, nop, nop, nop)
+	cs := clientSpec(rules.AppDefault, func(i int) { toggled = append(toggled, i) }, nop, nop, nop, nop, nop, nop, nop)
 	if cs.Title != "" || cs.Icon != ui.IconTYellow || cs.Tooltip != "T" {
 		t.Errorf("client spec header = (%q, icon=%v, tip=%q), want (\"\", IconTYellow, \"T\")", cs.Title, cs.Icon, cs.Tooltip)
 	}
@@ -476,7 +477,7 @@ func TestMenuSpecs(t *testing.T) {
 	if len(toggled) != numToggles {
 		t.Errorf("toggle callbacks invoked %d times, want %d", len(toggled), numToggles)
 	}
-	csCustom := clientSpec(rules.AppChrome|rules.AppCodex, nil, nop, nop, nop, nop, nop, nop)
+	csCustom := clientSpec(rules.AppChrome|rules.AppCodex, nil, nop, nop, nop, nop, nop, nop, nop)
 	if !csCustom.Toggles[togChrome].Checked || csCustom.Toggles[togClaude].Checked || !csCustom.Toggles[togCodex].Checked {
 		t.Errorf("custom mask checked states wrong: %+v", csCustom.Toggles)
 	}
@@ -485,7 +486,7 @@ func TestMenuSpecs(t *testing.T) {
 	for _, a := range cs.Actions {
 		titles = append(titles, a.Title)
 	}
-	want := map[int]string{actReconnect: "Переподключить", actCheck: "Проверить", actReport: "Скопировать отчёт",
+	want := map[int]string{actReconnect: "Переподключить", actCheck: "Проверить", actBridges: "Подключить мосты РФ (из буфера)", actReport: "Скопировать отчёт",
 		actInstall: "Установить защиту", actUndo: "Выключить", actQuit: "Выход"}
 	if len(titles) != len(want) {
 		t.Errorf("client actions %q", titles)
@@ -508,12 +509,14 @@ func TestMenuSpecs(t *testing.T) {
 		t.Errorf("client spec Footer = %q, want %q", cs.Footer, wantFooter)
 	}
 
-	ss := serverSpec(func(int, int) {}, nop, nop, nop, nop)
+	ss := serverSpec(func(int, int) {}, nop, nop, nop, nop, nop, nop)
 	wantSrv := map[int]string{
-		srvActUnblockAll: "Разрешить всех отключённых",
-		srvActDisable:    "Выключить",
-		srvActEnable:     "Включить",
-		srvActQuit:       "Выход",
+		srvActUnblockAll:  "Разрешить всех отключённых",
+		srvActAddBridge:   "Подключить мост РФ (Yandex / VK)…",
+		srvActCopyBridges: "Скопировать ключ мостов для клиента",
+		srvActDisable:     "Выключить",
+		srvActEnable:      "Включить",
+		srvActQuit:        "Выход",
 	}
 	if len(ss.Actions) != len(wantSrv) {
 		t.Fatalf("server actions %+v", ss.Actions)
@@ -523,8 +526,9 @@ func TestMenuSpecs(t *testing.T) {
 			t.Errorf("server action %d = %q, want %q", i, ss.Actions[i].Title, w)
 		}
 	}
-	if !ss.Actions[srvActUnblockAll].Hidden || ss.Actions[srvActDisable].Hidden || !ss.Actions[srvActEnable].Hidden || ss.Actions[srvActQuit].Hidden {
-		t.Error("server spec: Разрешить всех отключённых and Включить must start hidden")
+	if !ss.Actions[srvActUnblockAll].Hidden || ss.Actions[srvActAddBridge].Hidden || !ss.Actions[srvActCopyBridges].Hidden ||
+		ss.Actions[srvActDisable].Hidden || !ss.Actions[srvActEnable].Hidden || ss.Actions[srvActQuit].Hidden {
+		t.Error("server spec: Разрешить всех отключённых, Скопировать ключ мостов и Включить must start hidden")
 	}
 	if ss.SubMenus.Slots != srvMaxClientSlots || ss.SubMenus.LinesPerSlot != srvSubLines ||
 		len(ss.SubMenus.Actions) != srvSubNumActions || !ss.SubMenusOverflow {
@@ -563,7 +567,7 @@ func newFakeHandle() *fakeHandle {
 		lines:    map[int]string{},
 		subMenus: map[int]ui.SubMenuView{},
 		toggles:  map[int]bool{},
-		visible:  map[int]bool{srvActUnblockAll: false, srvActDisable: true, srvActEnable: false, srvActQuit: true},
+		visible:  map[int]bool{srvActUnblockAll: false, srvActAddBridge: true, srvActCopyBridges: false, srvActDisable: true, srvActEnable: false, srvActQuit: true},
 	}
 }
 
@@ -794,7 +798,7 @@ func TestClientCorrelationAndOverflow(t *testing.T) {
 	if v.SlotIPs[1] != "100.101.102.103" || !strings.Contains(v.SubMenus[1].Title, "Германия") || !strings.Contains(v.SubMenus[1].Title, "недавно (512 Б)") {
 		t.Errorf("slot1 = ip=%q title=%q", v.SlotIPs[1], v.SubMenus[1].Title)
 	}
-	if v.SlotIPs[2] != "192.0.2.50" || !strings.HasPrefix(v.SubMenus[2].Title, "⚫ 192.0.2.50 — не в сети") {
+	if v.SlotIPs[2] != "192.0.2.50" || !strings.HasPrefix(v.SubMenus[2].Title, "⚫ 192.0.2.50 — … · не в сети") {
 		t.Errorf("slot2 = ip=%q title=%q", v.SlotIPs[2], v.SubMenus[2].Title)
 	}
 	if v.SlotIPs[3] != "100.64.0.9" || !strings.HasPrefix(v.SubMenus[3].Title, "⚫ 100.64.0.9 — не в сети") {
@@ -1391,5 +1395,112 @@ func TestServerCtlBlockDisconnectLabelCopyAndUnblockAll(t *testing.T) {
 	ctl.subMenuAction(0, srvSubActLabel)
 	if len(acl.Snapshot()) != 0 {
 		t.Fatalf("empty label did not clean ACL entry: %+v", acl.Snapshot())
+	}
+}
+
+func TestBridgeViewAndServerCtl(t *testing.T) {
+	// 1. Client viewOf with active bridge & offline Tailscale server.
+	v := viewOf(checkResult{
+		State:        "Starting",
+		TunnelOK:     true,
+		ActiveBridge: "Yandex Cloud",
+		V4Blocked:    true,
+		V6Blocked:    true,
+		ExitIP:       "198.51.100.1",
+		Country:      "US",
+	})
+	if v.Lines[lineTunnel] != "Туннель: подключён (мост: Yandex Cloud)" {
+		t.Fatalf("lineTunnel = %q", v.Lines[lineTunnel])
+	}
+	if v.Lines[lineServer] != "Сервер дома: в сети (через мост)" {
+		t.Fatalf("lineServer = %q", v.Lines[lineServer])
+	}
+
+	// 2. Server view: bridge line, copy action visibility, and GeoIP for unmatched public IP.
+	now := time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC)
+	sv := serverView(serverState{
+		Mode:  rules.ModeOn,
+		State: "Running",
+		IPs:   "100.64.0.1",
+		Stats: proxy.Stats{
+			Peers: []proxy.PeerStats{
+				{IP: "203.0.113.77", ActiveConns: 1, TotalConns: 3, BytesUp: 1024, BytesDown: 2048, LastSeen: now},
+			},
+		},
+		Geo: map[string]geoip.Info{
+			"203.0.113.77": {
+				IP:          "203.0.113.77",
+				CountryCode: "RU",
+				CountryName: "Россия",
+				Flag:        "🇷🇺",
+				City:        "Москва",
+				Org:         "AS123 Bridge ISP",
+				Source:      "geoip",
+			},
+		},
+		Bridges: []bridge.BridgeStatus{
+			{Name: "Yandex Cloud", Ready: 4, Connected: true},
+			{Name: "VK Cloud", Ready: 0, Connected: false},
+		},
+		Now: now,
+	})
+	if sv.Lines[srvLineBridges] != "Мосты РФ: Yandex Cloud (4 гот.), VK Cloud (переподкл.)" {
+		t.Fatalf("srvLineBridges = %q", sv.Lines[srvLineBridges])
+	}
+	if !sv.ShowCopyBridges {
+		t.Fatal("expected ShowCopyBridges == true")
+	}
+	if !strings.Contains(sv.SubMenus[0].Title, "🇷🇺 Россия") || !strings.Contains(sv.SubMenus[0].Lines[3], "через мост HTTPS") {
+		t.Fatalf("unmatched public IP submenu = %+v", sv.SubMenus[0])
+	}
+
+	// 3. serverCtl.addBridge reuses secret, saves bridges.json, copies memo & ctbridge link.
+	dir := t.TempDir()
+	h := newFakeHandle()
+	pool := bridge.NewProviderPool(nil, nil, nil, nil)
+	defer pool.Close()
+
+	var copied string
+	var prompts int
+	ctl := &serverCtl{
+		setEnabled:  func(bool) {},
+		bridgePool:  pool,
+		bridgesFile: filepath.Join(dir, bridge.FileName),
+		headless:    true,
+		mode:        rules.ModeOn,
+		ips:         "100.64.0.1",
+		pasteText:   func() (string, error) { return "https://bba1.containers.yandexcloud.net", nil },
+		copyText:    func(s string) error { copied = s; return nil },
+		prompt: func(_, _, def string) (string, bool) {
+			prompts++
+			if prompts == 1 {
+				return def, true
+			}
+			return "https://app.containers.vk.ru", true
+		},
+	}
+	ctl.setHandle(h)
+	ctl.addBridge()
+
+	saved, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
+	if err != nil || len(saved) != 1 || saved[0].Name != "Yandex Cloud" || len(saved[0].Secret) < 16 {
+		t.Fatalf("saved bridges after first add = (%+v, %v)", saved, err)
+	}
+	if !strings.Contains(copied, "BRIDGE_SECRET="+saved[0].Secret) || !strings.Contains(copied, "ctbridge://") {
+		t.Fatalf("copied memo missing secret/link: %q", copied)
+	}
+
+	// Second bare HTTPS URL reuses existing BRIDGE_SECRET so one secret serves Yandex + VK.
+	ctl.addBridge()
+	saved2, err := bridge.LoadFile(filepath.Join(dir, bridge.FileName))
+	if err != nil || len(saved2) != 2 || saved2[1].Name != "VK Cloud" || saved2[1].Secret != saved[0].Secret {
+		t.Fatalf("saved bridges after second add = (%+v, %v)", saved2, err)
+	}
+
+	copied = ""
+	ctl.copyBridges()
+	parsedLink, err := bridge.ParseInput(copied)
+	if err != nil || len(parsedLink) != 2 {
+		t.Fatalf("copyBridges roundtrip = (%+v, %v) from %q", parsedLink, err, copied)
 	}
 }

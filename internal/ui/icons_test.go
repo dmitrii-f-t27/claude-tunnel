@@ -68,7 +68,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 		Actions: []Action{
 			{Title: "a0"},
 		},
-		Footer: "Ternara lab · v0.10.0",
+		Footer: "Ternara lab · v0.11.0",
 	}, func(string, ...any) {})
 
 	var wg sync.WaitGroup
@@ -105,7 +105,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 
 func TestStyleFooterItemSmallSafe(t *testing.T) {
 	styleFooterItemSmall("")
-	styleFooterItemSmall("Ternara lab · v0.10.0")
+	styleFooterItemSmall("Ternara lab · v0.11.0")
 }
 
 func TestEncodeICO(t *testing.T) {

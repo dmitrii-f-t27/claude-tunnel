@@ -15,10 +15,21 @@ SEED="$BUILD/seed"
 OUT_EXE="$BUILD/T.exe"
 DIST="$BUILD/dist-win/T"
 ZIP="$BUILD/T-Windows-x64.zip"
-VERSION="${VERSION:-0.10.0}"
+VERSION="${VERSION:-0.11.0}"
 NO_SEED="${NO_SEED:-}"
 EMBED_SERVER_ADDR="${EMBED_SERVER_ADDR:-}"
+BRIDGES_FILE="${BRIDGES_FILE:-}"
+EMBED_BRIDGES="${EMBED_BRIDGES:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
+SYSO="$ROOT/cmd/claude-tunnel/rsrc_windows_amd64.syso"
+PE_TMP=""
+BR_TMP=""
+cleanup_win_build() {
+	rm -f "$SYSO"
+	if [ -n "$PE_TMP" ]; then rm -rf "$PE_TMP"; fi
+	if [ -n "$BR_TMP" ]; then rm -rf "$BR_TMP"; fi
+}
+trap cleanup_win_build EXIT
 
 die() {
 	echo "build-windows.sh: $*" >&2
@@ -41,6 +52,7 @@ ids() {
 seeded=no
 if [ "$NO_SEED" = 1 ]; then
 	EMBED_SERVER_ADDR=""
+	EMBED_BRIDGES=""
 	echo "seed: skipped (NO_SEED=1)"
 elif [ -f "$SEED/tailscaled.state" ]; then
 	# The seed is a node key: never ship it without the host guard list.
@@ -54,18 +66,102 @@ fi
 if [ "$NO_SEED" != 1 ] && [ -z "$EMBED_SERVER_ADDR" ] && [ -f "$SEED/server-addr" ]; then
 	EMBED_SERVER_ADDR="$(tr -d '[:space:]' < "$SEED/server-addr")"
 fi
+if [ "$NO_SEED" != 1 ] && [ -z "$EMBED_BRIDGES" ]; then
+	BR_SRC="$BRIDGES_FILE"
+	if [ -z "$BR_SRC" ] && [ -f "$SEED/bridges.json" ]; then
+		BR_SRC="$SEED/bridges.json"
+	fi
+	if [ -n "$BR_SRC" ] && [ -f "$BR_SRC" ]; then
+		BR_TMP="$(mktemp -d)"
+		cat >"$BR_TMP/encode_bridges.go" <<'EOF'
+package main
+
+import (
+	"fmt"
+	"os"
+
+	"claude-tunnel/internal/bridge"
+)
+
+func main() {
+	list, err := bridge.LoadFile(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	for _, b := range list {
+		if b.Enabled {
+			link, err := bridge.EncodeShareLink(list)
+			if err != nil {
+				fmt.Fprintln(os.Stderr, err)
+				os.Exit(1)
+			}
+			fmt.Print(link)
+			return
+		}
+	}
+}
+EOF
+		EMBED_BRIDGES="$(GOOS= GOARCH= CGO_ENABLED=0 "$GO" run "$BR_TMP/encode_bridges.go" "$BR_SRC")"
+		rm -rf "$BR_TMP"
+		BR_TMP=""
+		if [ -n "$EMBED_BRIDGES" ]; then
+			echo "    bridges: encoded $(basename "$BR_SRC") into embeddedBridges"
+		fi
+	fi
+fi
 
 LDFLAGS="-s -w -H=windowsgui -X main.version=$VERSION -X main.buildDate=$BUILD_DATE"
 if [ -n "$EMBED_SERVER_ADDR" ]; then
 	LDFLAGS="$LDFLAGS -X main.embeddedServerAddr=$EMBED_SERVER_ADDR"
 fi
+if [ -n "$EMBED_BRIDGES" ]; then
+	LDFLAGS="$LDFLAGS -X main.embeddedBridges=$EMBED_BRIDGES"
+fi
+
+echo "==> generate Windows icon resource (.syso)"
+GOOS= GOARCH= CGO_ENABLED=0 "$GO" run ./cmd/gen-app-icon -win-syso "$SYSO"
 
 echo "==> go build windows/amd64 (CGO_ENABLED=0)"
 GOOS=windows GOARCH=amd64 CGO_ENABLED=0 "$GO" build -p 1 -trimpath -ldflags "$LDFLAGS" -o "$OUT_EXE" ./cmd/claude-tunnel
+rm -f "$SYSO"
 
 echo "==> verify PE binary"
 "$GO" version -m "$OUT_EXE" | grep -q "GOOS=windows" || die "unexpected Go build metadata in $OUT_EXE"
 [ "$(head -c 2 "$OUT_EXE" | od -An -tx1 | tr -d ' \n')" = "4d5a" ] || die "$OUT_EXE is missing MZ PE header"
+PE_TMP="$(mktemp -d)"
+cat >"$PE_TMP/check_pe.go" <<'EOF'
+package main
+
+import (
+	"debug/pe"
+	"fmt"
+	"os"
+)
+
+func main() {
+	f, err := pe.Open(os.Args[1])
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(1)
+	}
+	defer f.Close()
+	oh, ok := f.OptionalHeader.(*pe.OptionalHeader64)
+	if !ok {
+		fmt.Fprintln(os.Stderr, "expected OptionalHeader64")
+		os.Exit(1)
+	}
+	dd := oh.DataDirectory[pe.IMAGE_DIRECTORY_ENTRY_RESOURCE]
+	sec := f.Section(".rsrc")
+	if sec == nil || sec.Size == 0 || dd.VirtualAddress == 0 || dd.Size == 0 {
+		fmt.Fprintln(os.Stderr, "missing .rsrc section or resource DataDirectory[2]")
+		os.Exit(1)
+	}
+}
+EOF
+GOOS= GOARCH= CGO_ENABLED=0 "$GO" run "$PE_TMP/check_pe.go" "$OUT_EXE" || die "PE .rsrc verification failed for $OUT_EXE"
+rm -rf "$PE_TMP"
+PE_TMP=""
 if [ "$NO_SEED" = 1 ] && [ -f "$SEED/server-addr" ]; then
 	sa="$(tr -d '[:space:]' < "$SEED/server-addr")"
 	if [ -n "$sa" ] && grep -aFq "$sa" "$OUT_EXE"; then

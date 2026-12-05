@@ -7,7 +7,7 @@
 #   make-dmg.sh --verify <dmg>   check an existing image only
 # The image holds both apps, a link Applications -> /Applications, КАК УСТАНОВИТЬ.txt and Лицензии/. It never
 # holds a node key or a host list: a file or directory named tailscaled.state, server-addr, forbidden-hosts,
-# seed or *.state in a bundle stops the script before the image is made, and fails the check of the image.
+# seed, bridges.json or *.state in a bundle stops the script before the image is made, and fails the check of the image.
 # The version is the server bundle's CFBundleShortVersionString; the client must report the same.
 # On recent macOS hdiutil prints a deprecation warning on stderr and still works: only exit codes count.
 # The staging folder is a temp dir in build/, the mount point a temp dir in $TMPDIR; both are removed on exit.
@@ -64,12 +64,12 @@ bundle_version() {
 check_forbidden() {
 	local hits
 	if ! hits="$(find "$1" \( -name tailscaled.state -o -name server-addr -o -name forbidden-hosts -o -name seed \
-		-o -name '*.state' \) -print 2>&1)"; then
+		-o -name bridges.json -o -name '*.state' \) -print 2>&1)"; then
 		bad "$2: the search for node keys and host lists failed"
 		return
 	fi
 	if [ -z "$hits" ]; then
-		ok "$2: no tailscaled.state, server-addr, forbidden-hosts, seed or *.state"
+		ok "$2: no tailscaled.state, server-addr, forbidden-hosts, seed, bridges.json or *.state"
 	else
 		bad "$2: forbidden names: $(printf '%s' "$hits" | tr '\n' ' ')"
 	fi
@@ -88,6 +88,20 @@ check_app() {
 		bad "$name: codesign --verify --deep --strict failed"
 	fi
 	check_forbidden "$app" "$name"
+	local icon_key icns magic=""
+	icon_key="$(plutil -extract CFBundleIconFile raw -o - "$app/Contents/Info.plist" 2>/dev/null || true)"
+	if [ "$icon_key" = "AppIcon" ]; then
+		ok "$name: CFBundleIconFile = AppIcon"
+	else
+		bad "$name: CFBundleIconFile is '$icon_key', want AppIcon"
+	fi
+	icns="$app/Contents/Resources/AppIcon.icns"
+	if [ -s "$icns" ]; then magic="$(head -c 4 "$icns" | od -An -tx1 | tr -d ' \n')"; fi
+	if [ "$magic" = "69636e73" ]; then
+		ok "$name: Contents/Resources/AppIcon.icns valid"
+	else
+		bad "$name: Contents/Resources/AppIcon.icns missing or invalid"
+	fi
 	if [ $# -ge 3 ]; then
 		v="$(bundle_version "$app")"
 		if [ -n "$want" ] && [ "$v" = "$want" ]; then

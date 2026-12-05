@@ -324,6 +324,18 @@ func ClientShouldTunnel(mask, procKind, domainApp uint32) bool {
 	return bool(C.cl_should_tunnel(C.uint32_t(mask), C.uint32_t(procKind), C.uint32_t(domainApp)))
 }
 
+// ClientShouldProbeTunnel reports whether the client should probe the tunnel
+// via Tailscale or configured HTTPS bridges.
+func ClientShouldProbeTunnel(tsRunning, hasBridges bool) bool {
+	return bool(C.cl_should_probe_tunnel(C.bool(tsRunning), C.bool(hasBridges)))
+}
+
+// ClientTryTSFirst reports whether the client should try Tailscale before
+// falling back to HTTPS bridges.
+func ClientTryTSFirst(tsRunning, hasBridges bool) bool {
+	return bool(C.cl_try_ts_first(C.bool(tsRunning), C.bool(hasBridges)))
+}
+
 // ---------------------------------------------------------------- server
 
 // Server modes and menu actions.
@@ -476,4 +488,9 @@ func ServerClientState(blocked bool, openConns uint32, recent, online bool) uint
 // ServerShowUnblockAll reports whether the global unblock-all action is shown.
 func ServerShowUnblockAll(blockedCount uint32) bool {
 	return bool(C.sv_show_unblock_all(C.uint32_t(blockedCount)))
+}
+
+// ServerShowCopyBridges reports whether the copy-bridge-key action is shown.
+func ServerShowCopyBridges(bridgeCount uint32) bool {
+	return bool(C.sv_show_copy_bridges(C.uint32_t(bridgeCount)))
 }

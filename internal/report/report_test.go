@@ -192,3 +192,38 @@ func TestFormatWindowsVersion(t *testing.T) {
 		t.Fatalf("unexpected macOS prefix in:\n%s", got)
 	}
 }
+
+func TestReportRouteBridgesAndRedact(t *testing.T) {
+	in := Input{
+		Time:      time.Date(2026, 12, 5, 18, 0, 0, 0, time.UTC),
+		Version:   "0.11.0",
+		BuildDate: "2026-12-05T18:00Z",
+		GOARCH:    "arm64",
+		TunnelOK:  true,
+		Route:     "мост: Yandex Cloud",
+		Bridges:   []string{"Yandex Cloud (bridge.yandexcloud.net)"},
+		LogTail: []string{
+			"imported ctbridge://eyJ1cmwiOiJodHRwczovL2EueWFuZGV4Y2xvdWQubmV0In0",
+			"Authorization: Bearer super-secret-bridge-token",
+			"pasted https://a.yandexcloud.net#super-secret-fragment",
+			"pasted wss://bridge.example.com#mysecret",
+		},
+	}
+	got := Build(in)
+	if !strings.Contains(got, "Маршрут: мост: Yandex Cloud") {
+		t.Fatalf("missing Route line in:\n%s", got)
+	}
+	if !strings.Contains(got, "Мосты РФ: Yandex Cloud (bridge.yandexcloud.net)") {
+		t.Fatalf("missing Bridges line in:\n%s", got)
+	}
+	for _, secret := range []string{"eyJ1cmwi", "super-secret-bridge-token", "super-secret-fragment", "mysecret"} {
+		if strings.Contains(got, secret) {
+			t.Fatalf("secret %q leaked in report:\n%s", secret, got)
+		}
+	}
+	for _, want := range []string{"ctbridge://[скрыто]", "Bearer [скрыто]", "[ссылка моста скрыта]"} {
+		if !strings.Contains(got, want) {
+			t.Fatalf("missing redaction marker %q in:\n%s", want, got)
+		}
+	}
+}

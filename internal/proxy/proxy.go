@@ -526,13 +526,19 @@ func (s *Server) Serve(l net.Listener) error {
 			continue
 		}
 		delay = 0
-		if !s.track(c, normalizePeer(peerHost(c))) {
-			s.logf("proxy: %s refused: server is off", peerHost(c))
-			c.Close()
-			continue
-		}
-		go s.handle(c)
+		go s.ServeConn(c)
 	}
+}
+
+// ServeConn handles one pre-accepted proxy connection (e.g. from a bridge relay),
+// tracking peer statistics and closing the connection if the server is disabled.
+func (s *Server) ServeConn(c net.Conn) {
+	if !s.track(c, normalizePeer(peerHost(c))) {
+		s.logf("proxy: %s refused: server is off", peerHost(c))
+		c.Close()
+		return
+	}
+	s.handle(c)
 }
 
 func (s *Server) logf(format string, args ...any) {

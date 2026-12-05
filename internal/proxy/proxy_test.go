@@ -1075,3 +1075,58 @@ func TestPerPeerHostsCapAndSort(t *testing.T) {
 		t.Fatalf("active hosts not sorted first: %+v", hosts)
 	}
 }
+
+func TestServeConn(t *testing.T) {
+	s := &Server{
+		AllowAddr: allowAll,
+		Dial:      mapDial(startEcho(t), nil, nil),
+	}
+
+	// Accepted pre-established connection behaves identically to Serve.
+	a, b := net.Pipe()
+	pAddr := &net.TCPAddr{IP: net.ParseIP("203.0.113.55"), Port: 0}
+	go s.ServeConn(fakeConn{Conn: a, remote: pAddr})
+	defer b.Close()
+
+	_, err := io.WriteString(b, "CONNECT 160.79.104.10:443 HTTP/1.1\r\nHost: claude.ai:443\r\n\r\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	br := bufio.NewReader(b)
+	resp, err := http.ReadResponse(br, &http.Request{Method: http.MethodConnect})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if resp.StatusCode != 200 {
+		t.Fatalf("ServeConn CONNECT status = %d, want 200", resp.StatusCode)
+	}
+	echoOnce(t, b, br, "serveconn-hello")
+	_ = b.Close()
+
+	st := s.Stats()
+	found := false
+	for _, p := range st.Peers {
+		if p.IP == "203.0.113.55" {
+			found = true
+			break
+		}
+	}
+	if !found {
+		t.Fatalf("expected peer 203.0.113.55 in stats: %+v", st.Peers)
+	}
+
+	// Refused cleanly when server is disabled.
+	s.SetEnabled(false)
+	a2, b2 := net.Pipe()
+	done := make(chan struct{})
+	go func() {
+		s.ServeConn(fakeConn{Conn: a2, remote: pAddr})
+		close(done)
+	}()
+	<-done
+	var buf [1]byte
+	if _, err := b2.Read(buf[:]); err == nil {
+		t.Fatal("expected refused ServeConn while disabled")
+	}
+	_ = b2.Close()
+}

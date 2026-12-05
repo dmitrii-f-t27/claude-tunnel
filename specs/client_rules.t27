@@ -257,6 +257,16 @@ pub fn cl_should_tunnel(mask: u32, proc_kind: u32, domain_app: u32) -> bool {
     return domain_app != 0 and (mask & domain_app) != 0;
 }
 
+; Whether the client should probe the tunnel directly via Tailscale or bridges.
+pub fn cl_should_probe_tunnel(ts_running: bool, has_bridges: bool) -> bool {
+    return ts_running or has_bridges;
+}
+
+; Whether the client tries Tailscale first before falling back to bridges.
+pub fn cl_try_ts_first(ts_running: bool, has_bridges: bool) -> bool {
+    return ts_running or has_bridges == false;
+}
+
 test cl_start_rules {
     // cl_may_start
     assert cl_may_start(false, false, false) == true;
@@ -541,4 +551,16 @@ test cl_client_icon_table {
     assert cl_client_icon(true, true, false, true) == CL_ICON_YELLOW;
     assert cl_client_icon(true, true, true, false) == CL_ICON_GREEN;
     assert cl_client_icon(true, true, true, true) == CL_ICON_GREEN;
+}
+
+test cl_bridge_routing {
+    assert cl_should_probe_tunnel(false, false) == false;
+    assert cl_should_probe_tunnel(false, true) == true;
+    assert cl_should_probe_tunnel(true, false) == true;
+    assert cl_should_probe_tunnel(true, true) == true;
+
+    assert cl_try_ts_first(false, false) == true;
+    assert cl_try_ts_first(false, true) == false;
+    assert cl_try_ts_first(true, false) == true;
+    assert cl_try_ts_first(true, true) == true;
 }

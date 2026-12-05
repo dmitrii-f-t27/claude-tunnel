@@ -21,17 +21,20 @@ const (
 )
 
 var (
-	user32               = windows.NewLazySystemDLL("user32.dll")
-	kernel32             = windows.NewLazySystemDLL("kernel32.dll")
-	procOpenClipboard    = user32.NewProc("OpenClipboard")
-	procCloseClipboard   = user32.NewProc("CloseClipboard")
-	procEmptyClipboard   = user32.NewProc("EmptyClipboard")
-	procSetClipboardData = user32.NewProc("SetClipboardData")
-	procGlobalAlloc      = kernel32.NewProc("GlobalAlloc")
-	procGlobalFree       = kernel32.NewProc("GlobalFree")
-	procGlobalLock       = kernel32.NewProc("GlobalLock")
-	procGlobalUnlock     = kernel32.NewProc("GlobalUnlock")
-	procRtlMoveMemory    = kernel32.NewProc("RtlMoveMemory")
+	user32                         = windows.NewLazySystemDLL("user32.dll")
+	kernel32                       = windows.NewLazySystemDLL("kernel32.dll")
+	procOpenClipboard              = user32.NewProc("OpenClipboard")
+	procCloseClipboard             = user32.NewProc("CloseClipboard")
+	procEmptyClipboard             = user32.NewProc("EmptyClipboard")
+	procSetClipboardData           = user32.NewProc("SetClipboardData")
+	procIsClipboardFormatAvailable = user32.NewProc("IsClipboardFormatAvailable")
+	procGetClipboardData           = user32.NewProc("GetClipboardData")
+	procGlobalAlloc                = kernel32.NewProc("GlobalAlloc")
+	procGlobalFree                 = kernel32.NewProc("GlobalFree")
+	procGlobalLock                 = kernel32.NewProc("GlobalLock")
+	procGlobalUnlock               = kernel32.NewProc("GlobalUnlock")
+	procGlobalSize                 = kernel32.NewProc("GlobalSize")
+	procRtlMoveMemory              = kernel32.NewProc("RtlMoveMemory")
 )
 
 func unloadServerAgent() error {
@@ -71,6 +74,46 @@ func pbcopy(text string) error {
 		return setErr
 	}
 	return nil
+}
+
+func pbpaste() (string, error) {
+	avail, _, _ := procIsClipboardFormatAvailable.Call(cfUnicodeText)
+	if avail == 0 {
+		return "", nil
+	}
+	ok, _, openErr := procOpenClipboard.Call(0)
+	if ok == 0 {
+		return "", openErr
+	}
+	defer procCloseClipboard.Call()
+
+	hMem, _, getErr := procGetClipboardData.Call(cfUnicodeText)
+	if hMem == 0 {
+		return "", getErr
+	}
+	sz, _, _ := procGlobalSize.Call(hMem)
+	if sz == 0 {
+		return "", nil
+	}
+	const maxClipboardBytes = 1 << 20
+	if sz > maxClipboardBytes {
+		return "", errors.New("clipboard content exceeds 1 MiB")
+	}
+	nWords := sz / 2
+	if nWords == 0 {
+		return "", nil
+	}
+	copyBytes := nWords * 2
+
+	ptr, _, lockErr := procGlobalLock.Call(hMem)
+	if ptr == 0 {
+		return "", lockErr
+	}
+	defer procGlobalUnlock.Call(hMem)
+
+	buf := make([]uint16, nWords)
+	_, _, _ = procRtlMoveMemory.Call(uintptr(unsafe.Pointer(&buf[0])), ptr, copyBytes)
+	return strings.ReplaceAll(windows.UTF16ToString(buf), "\r\n", "\n"), nil
 }
 
 func macOSVersion() string {

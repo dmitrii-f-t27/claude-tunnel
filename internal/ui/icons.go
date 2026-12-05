@@ -8,6 +8,8 @@ import (
 	"image/png"
 	"math"
 	"sync"
+
+	"claude-tunnel/internal/appicon"
 )
 
 const (
@@ -148,24 +150,11 @@ func renderCheckPNG(fg color.NRGBA) []byte {
 }
 
 func smoothCoverage(sd, aaWidth float64) float64 {
-	cov := 0.5 - sd/aaWidth
-	if cov <= 0 {
-		return 0
-	}
-	if cov >= 1 {
-		return 1
-	}
-	return cov * cov * (3 - 2*cov)
+	return appicon.SmoothCoverage(sd, aaWidth)
 }
 
 func sdRoundRect(px, py, x0, y0, x1, y1, r float64) float64 {
-	cx := (x0 + x1) * 0.5
-	cy := (y0 + y1) * 0.5
-	hx := (x1-x0)*0.5 - r
-	hy := (y1-y0)*0.5 - r
-	dx := math.Abs(px-cx) - hx
-	dy := math.Abs(py-cy) - hy
-	return math.Hypot(math.Max(dx, 0), math.Max(dy, 0)) + math.Min(math.Max(dx, dy), 0) - r
+	return appicon.SDRoundRect(px, py, x0, y0, x1, y1, r)
 }
 
 func renderTImage(fg, halo color.NRGBA) *image.NRGBA {
@@ -238,21 +227,22 @@ func renderCheckImage(fg color.NRGBA) *image.NRGBA {
 	return img
 }
 
+// encodeICODIB packs img as a 40-byte BITMAPINFOHEADER followed by bottom-up
+// 32-bit BGRA XOR pixels and a 1-bpp bottom-up AND mask.
+func encodeICODIB(img *image.NRGBA) []byte {
+	return appicon.EncodeICODIB(img)
+}
+
 // encodeICO packs img as a 1-entry 32-bit BGRA uncompressed DIB .ico image
 // with a 1-bpp bottom-up AND mask so Windows Shell_NotifyIcon renders clean
 // transparency without a C/PNG decoder dependency.
 func encodeICO(img *image.NRGBA) []byte {
 	b := img.Bounds()
 	w, h := b.Dx(), b.Dy()
-	andStride := ((w + 31) / 32) * 4
-	xorSize := w * h * 4
-	andSize := andStride * h
-	dibHeaderSize := 40
-	imageSize := xorSize + andSize
-	bytesInRes := dibHeaderSize + imageSize
+	dib := encodeICODIB(img)
 
 	var buf bytes.Buffer
-	buf.Grow(6 + 16 + bytesInRes)
+	buf.Grow(6 + 16 + len(dib))
 
 	// ICONDIR (6 bytes)
 	_ = binary.Write(&buf, binary.LittleEndian, [3]uint16{0, 1, 1})
@@ -269,47 +259,11 @@ func encodeICO(img *image.NRGBA) []byte {
 	buf.WriteByte(bh)
 	buf.WriteByte(0) // bColorCount
 	buf.WriteByte(0) // bReserved
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))           // wPlanes
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(32))          // wBitCount
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(bytesInRes))  // dwBytesInRes
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(6+16))        // dwImageOffset
-
-	// BITMAPINFOHEADER (40 bytes)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(dibHeaderSize)) // biSize
-	_ = binary.Write(&buf, binary.LittleEndian, int32(w))              // biWidth
-	_ = binary.Write(&buf, binary.LittleEndian, int32(h*2))            // biHeight (XOR + AND)
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))             // biPlanes
-	_ = binary.Write(&buf, binary.LittleEndian, uint16(32))            // biBitCount
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(0))             // biCompression (BI_RGB)
-	_ = binary.Write(&buf, binary.LittleEndian, uint32(imageSize))     // biSizeImage
-	_ = binary.Write(&buf, binary.LittleEndian, [4]uint32{})           // XPels, YPels, ClrUsed, ClrImportant
-
-	// Bottom-up 32-bit BGRA XOR mask.
-	for row := 0; row < h; row++ {
-		y := b.Min.Y + h - 1 - row
-		for col := 0; col < w; col++ {
-			x := b.Min.X + col
-			c := img.NRGBAAt(x, y)
-			buf.WriteByte(c.B)
-			buf.WriteByte(c.G)
-			buf.WriteByte(c.R)
-			buf.WriteByte(c.A)
-		}
-	}
-
-	// Bottom-up 1-bpp AND mask (bit=1 marks fully transparent pixel).
-	rowBuf := make([]byte, andStride)
-	for row := 0; row < h; row++ {
-		clear(rowBuf)
-		y := b.Min.Y + h - 1 - row
-		for col := 0; col < w; col++ {
-			x := b.Min.X + col
-			if img.NRGBAAt(x, y).A == 0 {
-				rowBuf[col/8] |= 0x80 >> uint(col%8)
-			}
-		}
-		buf.Write(rowBuf)
-	}
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(1))         // wPlanes
+	_ = binary.Write(&buf, binary.LittleEndian, uint16(32))        // wBitCount
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(len(dib)))  // dwBytesInRes
+	_ = binary.Write(&buf, binary.LittleEndian, uint32(6+16))      // dwImageOffset
+	buf.Write(dib)
 
 	return buf.Bytes()
 }

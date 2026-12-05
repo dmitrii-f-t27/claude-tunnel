@@ -238,6 +238,12 @@ func TestWrappersSmoke(t *testing.T) {
 		!ClientShouldTunnel(AppCodex, ProcChatGPT, AppCodex|AppChatGPT) &&
 		ClientShouldTunnel(AppDefault, ProcOther, AppGemini) &&
 		!ClientShouldTunnel(AppDefault, ProcOther, 0))
+	check("ClientShouldProbeTunnel", !ClientShouldProbeTunnel(false, false) &&
+		ClientShouldProbeTunnel(false, true) && ClientShouldProbeTunnel(true, false) &&
+		ClientShouldProbeTunnel(true, true))
+	check("ClientTryTSFirst", ClientTryTSFirst(false, false) &&
+		!ClientTryTSFirst(false, true) && ClientTryTSFirst(true, false) &&
+		ClientTryTSFirst(true, true))
 
 	// Server.
 	check("ServerNextMode", ServerNextMode(ModeOn, ActDisable) == ModeOff && ServerNextMode(ModeOff, ActEnable) == ModeOn &&
@@ -283,4 +289,5 @@ func TestWrappersSmoke(t *testing.T) {
 		ServerClientState(false, 0, false, true) == ClientOnline &&
 		ServerClientState(false, 0, false, false) == ClientOffline)
 	check("ServerShowUnblockAll", !ServerShowUnblockAll(0) && ServerShowUnblockAll(1))
+	check("ServerShowCopyBridges", !ServerShowCopyBridges(0) && ServerShowCopyBridges(1) && ServerShowCopyBridges(5))
 }

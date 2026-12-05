@@ -182,6 +182,11 @@ pub fn sv_show_unblock_all(blocked_count: u32) -> bool {
     return blocked_count > 0;
 }
 
+; Whether the "copy bridge key for clients" server menu action is shown.
+pub fn sv_show_copy_bridges(bridge_count: u32) -> bool {
+    return bridge_count > 0;
+}
+
 test sv_mode_machine {
     assert sv_next_mode(SV_MODE_ON, SV_ACT_DISABLE) == SV_MODE_OFF;
     assert sv_next_mode(SV_MODE_OFF, SV_ACT_DISABLE) == SV_MODE_OFF;
@@ -358,4 +363,9 @@ test sv_client_acl_rules {
     assert sv_show_unblock_all(0) == false;
     assert sv_show_unblock_all(1) == true;
     assert sv_show_unblock_all(5) == true;
+
+    // sv_show_copy_bridges
+    assert sv_show_copy_bridges(0) == false;
+    assert sv_show_copy_bridges(1) == true;
+    assert sv_show_copy_bridges(5) == true;
 }

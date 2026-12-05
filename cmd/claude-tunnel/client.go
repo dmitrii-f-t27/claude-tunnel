@@ -13,9 +13,11 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"claude-tunnel/internal/appcfg"
+	"claude-tunnel/internal/bridge"
 	"claude-tunnel/internal/claudecfg"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/forward"
@@ -207,11 +209,20 @@ type client struct {
 	seeded     bool
 	serverAddr string
 	addrSource int // rules.Addr*
-	stateDir   string
-	appsPath   string
-	logPath    string
-	reportPath string
-	exe        string
+	stateDir    string
+	appsPath    string
+	bridgesFile string
+	logPath     string
+	reportPath  string
+	exe         string
+	headless    bool
+	notice      func(string)
+
+	bridges   *bridge.ClientDialer
+	tsRunning atomic.Bool
+
+	routeMu      sync.Mutex
+	activeBridge string
 
 	checking sync.Mutex
 	applying sync.Mutex
@@ -225,6 +236,19 @@ type client struct {
 
 	h    ui.Handle
 	quit func()
+}
+
+func (c *client) setActiveBridge(name string) {
+	c.routeMu.Lock()
+	c.activeBridge = name
+	c.routeMu.Unlock()
+}
+
+func (c *client) getActiveBridge() string {
+	c.routeMu.Lock()
+	name := c.activeBridge
+	c.routeMu.Unlock()
+	return name
 }
 
 func (c *client) currentMask() uint32 {
@@ -341,16 +365,25 @@ func (c *client) collect(ctx context.Context) checkResult {
 		r.StateErr = err.Error()
 	}
 	r.State, r.AuthURL, r.SelfIP = state, authURL, selfIP
+	tsUp := state == "Running"
+	c.tsRunning.Store(tsUp)
+
 	if peers, err := c.tun.peers(ctx); err == nil {
 		// Describe the server that is dialed.
 		r.Server = findServer(peers, dialAddr(c.addrSource, c.serverAddr, peers))
 	}
 
-	if state == "Running" {
+	hasBridges := false
+	if c.bridges != nil {
+		hasBridges = c.bridges.HasEnabled()
+		r.Bridges = c.bridges.EnabledSummary()
+	}
+	if rules.ClientShouldProbeTunnel(tsUp, hasBridges) {
 		if err := status.Tunnel(ctx, c.http, status.TunnelURL); err != nil {
 			r.TunnelErr = err.Error()
 		} else {
 			r.TunnelOK = true
+			r.ActiveBridge = c.getActiveBridge()
 		}
 	} else {
 		r.TunnelErr = "tailscale: " + word(state != "", state, r.StateErr)
@@ -505,6 +538,50 @@ func (c *client) copyReport() {
 	c.h.SetLine(lineAlert, reportCopied)
 }
 
+func (c *client) importBridges() {
+	clip, err := pbpaste()
+	if err != nil {
+		c.logger.Printf("client: clipboard read: %v", err)
+		if !c.headless && c.notice != nil {
+			c.notice("Не удалось прочитать буфер обмена: " + err.Error())
+		}
+		return
+	}
+	parsed, err := bridge.ParseInput(clip)
+	if err != nil {
+		c.logger.Printf("client: parse bridges from clipboard: %v", err)
+		if !c.headless && c.notice != nil {
+			c.notice("В буфере обмена нет корректной ссылки ctbridge:// или конфигурации мостов.\n\nСкопируйте ключ в меню CTS («Скопировать ключ мостов для клиента») и повторите.")
+		}
+		return
+	}
+
+	var existing []bridge.Bridge
+	if c.bridges != nil {
+		existing = c.bridges.Bridges()
+	}
+	merged := bridge.Merge(existing, parsed)
+	if c.bridgesFile != "" {
+		if err := bridge.SaveFile(c.bridgesFile, merged); err != nil {
+			c.logger.Printf("client: save %s: %v", bridge.FileName, err)
+			if !c.headless && c.notice != nil {
+				c.notice("Не удалось сохранить настройки мостов: " + err.Error())
+			}
+			return
+		}
+	}
+	var summary []string
+	if c.bridges != nil {
+		c.bridges.SetBridges(merged)
+		summary = c.bridges.EnabledSummary()
+	}
+	c.logger.Printf("client: bridges updated from clipboard (%d total: %s)", len(merged), strings.Join(summary, ", "))
+	if !c.headless && c.notice != nil {
+		c.notice(fmt.Sprintf("Мосты РФ подключены (%d). Проверяем соединение…", len(merged)))
+	}
+	c.check()
+}
+
 func runClient(o options, exe string) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -621,38 +698,103 @@ func runClient(o options, exe string) int {
 		initialMask = rules.AppDefault
 	}
 
+	var bundledBridges []bridge.Bridge
+	if list, berr := bridge.LoadFile(filepath.Join(res, bridge.FileName)); berr == nil {
+		bundledBridges = bridge.Merge(bundledBridges, list)
+	} else if !os.IsNotExist(berr) {
+		logger.Printf("client: load bundled %s: %v", bridge.FileName, berr)
+	}
+	if strings.TrimSpace(embeddedBridges) != "" {
+		if list, berr := bridge.ParseInput(embeddedBridges); berr == nil {
+			bundledBridges = bridge.Merge(bundledBridges, list)
+		} else {
+			logger.Printf("client: parse embedded bridges: %v", berr)
+		}
+	}
+	bridgesFile := filepath.Join(stateDir, bridge.FileName)
+	userBridges, uerr := bridge.LoadFile(bridgesFile)
+	if uerr != nil && !os.IsNotExist(uerr) {
+		logger.Printf("client: load %s: %v", bridge.FileName, uerr)
+	}
+	bridgeDialer := bridge.NewClientDialer(nil)
+	bridgeDialer.SetBridges(bridge.Merge(bundledBridges, userBridges))
+	if bridgeDialer.HasEnabled() {
+		logger.Printf("client: loaded %d enabled bridge(s): %s", len(bridgeDialer.EnabledSummary()), strings.Join(bridgeDialer.EnabledSummary(), ", "))
+	}
+
 	c := &client{
-		logger:     logger,
-		tun:        tun,
-		http:       status.NewClient(config.ClientProxyAddr),
-		settings:   config.ClaudeSettingsPath(home),
-		runner:     runner,
-		paths:      paths,
-		allowed:    allowed,
-		seeded:     exists(seedFile),
-		serverAddr: serverAddr,
-		addrSource: addrSource,
-		stateDir:   stateDir,
-		appsPath:   appsPath,
-		logPath:    filepath.Join(config.LogDir(home), "client.log"),
-		reportPath: filepath.Join(config.LogDir(home), "report.txt"),
-		exe:        exe,
-		mask:       initialMask,
+		logger:      logger,
+		tun:         tun,
+		http:        status.NewClient(config.ClientProxyAddr),
+		settings:    config.ClaudeSettingsPath(home),
+		runner:      runner,
+		paths:       paths,
+		allowed:     allowed,
+		seeded:      exists(seedFile),
+		serverAddr:  serverAddr,
+		addrSource:  addrSource,
+		stateDir:    stateDir,
+		appsPath:    appsPath,
+		bridgesFile: bridgesFile,
+		logPath:     filepath.Join(config.LogDir(home), "client.log"),
+		reportPath:  filepath.Join(config.LogDir(home), "report.txt"),
+		exe:         exe,
+		headless:    o.headless,
+		notice:      ui.Notice,
+		bridges:     bridgeDialer,
+		mask:        initialMask,
 	}
 
 	procResolver := procid.NewResolver(uint16(rules.ClientProxyPort))
 	go func() {
 		err := (&forward.Forwarder{
 			Dial: func(ctx context.Context) (net.Conn, error) {
-				addr := serverAddr
-				// The peers matter only when a found server peer would be
-				// dialed (the default address); a failed read keeps serverAddr.
-				if rules.ClientDialPeer(addrSource, true) {
-					if peers, err := tun.peers(ctx); err == nil {
-						addr = dialAddr(addrSource, serverAddr, peers)
+				hasBridges := c.bridges != nil && c.bridges.HasEnabled()
+				tryTSFirst := rules.ClientTryTSFirst(c.tsRunning.Load(), hasBridges)
+
+				dialTS := func(dctx context.Context) (net.Conn, error) {
+					addr := serverAddr
+					// The peers matter only when a found server peer would be
+					// dialed (the default address); a failed read keeps serverAddr.
+					if rules.ClientDialPeer(addrSource, true) {
+						if peers, err := tun.peers(dctx); err == nil {
+							addr = dialAddr(addrSource, serverAddr, peers)
+						}
 					}
+					return tun.dial(dctx, addr)
 				}
-				return tun.dial(ctx, addr)
+
+				if tryTSFirst {
+					tsCtx := ctx
+					var cancelTS context.CancelFunc
+					if hasBridges {
+						tsCtx, cancelTS = context.WithTimeout(ctx, 4*time.Second)
+					}
+					conn, terr := dialTS(tsCtx)
+					if cancelTS != nil {
+						cancelTS()
+					}
+					if terr == nil {
+						c.setActiveBridge("")
+						return conn, nil
+					}
+					if !hasBridges {
+						return nil, terr
+					}
+					bconn, bridgeName, berr := c.bridges.Dial(ctx)
+					if berr == nil {
+						c.setActiveBridge(bridgeName)
+						return bconn, nil
+					}
+					return nil, errors.Join(terr, berr)
+				}
+
+				bconn, bridgeName, berr := c.bridges.Dial(ctx)
+				if berr == nil {
+					c.setActiveBridge(bridgeName)
+					return bconn, nil
+				}
+				return nil, berr
 			},
 			ShouldTunnel: func(clientAddr net.Addr, host string) bool {
 				procKind := procResolver.Identify(clientAddr)
@@ -710,7 +852,7 @@ func runClient(o options, exe string) int {
 		}
 		c.check()
 	}
-	spec := clientSpec(initialMask, c.toggleApp, reconnect, c.check, c.copyReport, c.applySystem, undo, quit)
+	spec := clientSpec(initialMask, c.toggleApp, reconnect, c.check, c.importBridges, c.copyReport, c.applySystem, undo, quit)
 	begin := func(h ui.Handle) {
 		c.h = h
 		if allowed && sysconf.IsInstalled(paths) {

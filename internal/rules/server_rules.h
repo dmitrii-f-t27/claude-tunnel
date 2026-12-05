@@ -73,6 +73,7 @@ bool sv_handover_done(bool bootstrap_ok, bool job_runs);
 bool sv_peer_allowed(uint32_t mode, bool peer_blocked);
 uint32_t sv_client_state(bool blocked, uint32_t open_conns, bool recent, bool online);
 bool sv_show_unblock_all(uint32_t blocked_count);
+bool sv_show_copy_bridges(uint32_t bridge_count);
 
 /* -------------------------------------------------------
    Function implementations
@@ -213,6 +214,10 @@ uint32_t sv_client_state(bool blocked, uint32_t open_conns, bool recent, bool on
 
 bool sv_show_unblock_all(uint32_t blocked_count) {
     return (blocked_count > 0);
+}
+
+bool sv_show_copy_bridges(uint32_t bridge_count) {
+    return (bridge_count > 0);
 }
 
 /* -------------------------------------------------------
@@ -383,6 +388,9 @@ void test_sv_client_acl_rules(void) {
     assert((sv_show_unblock_all(0) == false));
     assert((sv_show_unblock_all(1) == true));
     assert((sv_show_unblock_all(5) == true));
+    assert((sv_show_copy_bridges(0) == false));
+    assert((sv_show_copy_bridges(1) == true));
+    assert((sv_show_copy_bridges(5) == true));
 }
 
 

@@ -49,6 +49,15 @@ check_plist() { # <app> <name>
 	done
 	v="$(plutil -extract LSMinimumSystemVersion raw -o - "$plist" 2>/dev/null)"
 	[ "$v" = "13.0" ] || bad "$2: LSMinimumSystemVersion is '$v', want 13.0"
+	v="$(plutil -extract CFBundleIconFile raw -o - "$plist" 2>/dev/null || true)"
+	if [ "$v" = "AppIcon" ]; then ok "$2: CFBundleIconFile = $v"; else bad "$2: CFBundleIconFile is '$v', want AppIcon"; fi
+	local icns="$1/Contents/Resources/AppIcon.icns" magic=""
+	if [ -s "$icns" ]; then magic="$(head -c 4 "$icns" | od -An -tx1 | tr -d ' \n')"; fi
+	if [ "$magic" = "69636e73" ]; then
+		ok "$2: Contents/Resources/AppIcon.icns valid"
+	else
+		bad "$2: Contents/Resources/AppIcon.icns missing or invalid"
+	fi
 }
 
 check_sign() { # <app> <name>

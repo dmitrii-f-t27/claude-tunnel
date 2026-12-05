@@ -470,6 +470,14 @@ func pureClientShouldTunnel(mask, procKind, domainApp uint32) bool {
 	return domainApp != 0 && (mask&domainApp) != 0
 }
 
+func pureClientShouldProbeTunnel(tsRunning, hasBridges bool) bool {
+	return tsRunning || hasBridges
+}
+
+func pureClientTryTSFirst(tsRunning, hasBridges bool) bool {
+	return tsRunning || !hasBridges
+}
+
 // ---------------------------------------------------------------- server
 
 const (
@@ -651,4 +659,8 @@ func pureServerClientState(blocked bool, openConns uint32, recent, online bool) 
 
 func pureServerShowUnblockAll(blockedCount uint32) bool {
 	return blockedCount > 0
+}
+
+func pureServerShowCopyBridges(bridgeCount uint32) bool {
+	return bridgeCount > 0
 }

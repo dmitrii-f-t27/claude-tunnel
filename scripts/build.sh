@@ -25,8 +25,9 @@ CLIENT="$BUILD/Claude Tunnel.app"
 SERVER="$BUILD/Claude Tunnel Server.app"
 DIST="$BUILD/dist/Claude Tunnel"
 ZIP="$BUILD/Claude-Tunnel.zip"
-VERSION="${VERSION:-0.10.0}"
+VERSION="${VERSION:-0.11.0}"
 NO_SEED="${NO_SEED:-}"
+BRIDGES_FILE="${BRIDGES_FILE:-}"
 BUILD_DATE="$(date -u +%Y-%m-%dT%H:%MZ)"
 
 die() {
@@ -80,9 +81,17 @@ assemble() { # <app dir> <binary> <executable name> <Info.plist>
 	mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 	cp "$bin" "$app/Contents/MacOS/$exe"
 	chmod 755 "$app/Contents/MacOS/$exe"
+	cp "$BUILD/AppIcon.icns" "$app/Contents/Resources/AppIcon.icns"
 	cp "$ROOT/packaging/$plist" "$app/Contents/Info.plist"
 	printf 'APPL????' >"$app/Contents/PkgInfo"
 }
+
+echo "==> generate AppIcon.icns"
+ICONSET_DIR="$BUILD/AppIcon.iconset"
+rm -rf "$ICONSET_DIR" "$BUILD/AppIcon.icns"
+GOOS= GOARCH= CGO_ENABLED=0 "$GO" run ./cmd/gen-app-icon -iconset "$ICONSET_DIR"
+/usr/bin/iconutil -c icns -o "$BUILD/AppIcon.icns" "$ICONSET_DIR"
+rm -rf "$ICONSET_DIR"
 
 echo "==> assemble bundles"
 assemble "$CLIENT" "$UNI" claude-tunnel Info-client.plist
@@ -102,6 +111,14 @@ if [ "$NO_SEED" != 1 ]; then
 	if [ -f "$SEED/server-addr" ]; then
 		install -m 644 "$SEED/server-addr" "$RES/server-addr"
 		echo "    server-addr: $(cat "$RES/server-addr")"
+	fi
+	BR_SRC="$BRIDGES_FILE"
+	if [ -z "$BR_SRC" ] && [ -f "$SEED/bridges.json" ]; then
+		BR_SRC="$SEED/bridges.json"
+	fi
+	if [ -n "$BR_SRC" ] && [ -f "$BR_SRC" ]; then
+		install -m 600 "$BR_SRC" "$RES/bridges.json"
+		echo "    bridges: $(basename "$BR_SRC") installed (0600)"
 	fi
 fi
 

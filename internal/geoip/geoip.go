@@ -62,6 +62,12 @@ func parsePublicAddr(raw string) (netip.Addr, bool) {
 	return a, true
 }
 
+// IsPublicIP reports whether ip parses as a public global IP address.
+func IsPublicIP(ip string) bool {
+	_, ok := parsePublicAddr(ip)
+	return ok
+}
+
 // ExtractPublicIP returns the first public IP from curAddr (preferred), else
 // from addrs (preferring IPv4 over IPv6). Loopback, RFC1918, CGNAT, Tailscale
 // ULA, link-local, and multicast addresses are rejected via rules.AddrAllowed.

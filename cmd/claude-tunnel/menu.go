@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"claude-tunnel/internal/bridge"
 	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/geoip"
@@ -36,6 +37,7 @@ const (
 const (
 	actReconnect = iota
 	actCheck
+	actBridges
 	actReport
 	actInstall // hidden unless the protection is missing
 	actUndo
@@ -80,6 +82,8 @@ var clientToggles = []struct {
 // Server menu actions.
 const (
 	srvActUnblockAll = iota // hidden unless at least one client is blocked
+	srvActAddBridge
+	srvActCopyBridges // hidden unless at least one bridge is enabled
 	srvActDisable
 	srvActEnable // hidden while the server is on
 	srvActQuit
@@ -92,6 +96,7 @@ const (
 	srvLineAddr
 	srvLineTunnel
 	srvLineTargets
+	srvLineBridges
 	srvLineClientsHdr
 	srvNumLines
 )
@@ -144,8 +149,10 @@ type checkResult struct {
 	SelfIP   string
 	Server   serverPeer
 
-	TunnelOK  bool
-	TunnelErr string
+	TunnelOK     bool
+	TunnelErr    string
+	ActiveBridge string
+	Bridges      []string
 
 	ExitIP  string
 	Country string
@@ -225,7 +232,11 @@ func viewOf(r checkResult) menuView {
 		v.Tooltip = "T — Нет интернета"
 	}
 
-	v.Lines[lineTunnel] = "Туннель: " + word(r.TunnelOK, "подключён", "нет")
+	if r.TunnelOK && r.ActiveBridge != "" {
+		v.Lines[lineTunnel] = "Туннель: подключён (мост: " + r.ActiveBridge + ")"
+	} else {
+		v.Lines[lineTunnel] = "Туннель: " + word(r.TunnelOK, "подключён", "нет")
+	}
 	if r.ExitIP != "" {
 		v.Lines[lineExit] = "Выход: " + r.ExitIP + ", " + r.Country
 	} else {
@@ -234,7 +245,11 @@ func viewOf(r checkResult) menuView {
 	v.Lines[lineCode] = "Claude Code → туннель: " + word(r.CodeOK, "да", "нет")
 	v.Lines[lineSites] = "Сайты Claude → туннель: " + sitesWord(rules.ClientSites(r.SitesChecked, status.AllOurs(r.PAC)))
 	v.Lines[lineDirect] = "Прямой доступ к Claude: " + directWord(rules.ClientDirect(r.TunnelOK, r.V4Blocked, r.V6Blocked))
-	v.Lines[lineServer] = "Сервер дома: " + word(rules.ClientServerOnline(r.Server.Found, r.Server.Online), "в сети", "не в сети")
+	if r.TunnelOK && r.ActiveBridge != "" && !rules.ClientServerOnline(r.Server.Found, r.Server.Online) {
+		v.Lines[lineServer] = "Сервер дома: в сети (через мост)"
+	} else {
+		v.Lines[lineServer] = "Сервер дома: " + word(rules.ClientServerOnline(r.Server.Found, r.Server.Online), "в сети", "не в сети")
+	}
 
 	needLogin := r.State == "NeedsLogin"
 	bits := rules.ClientAlerts(needLogin, r.Seeded, r.ProtectionMissing)
@@ -256,7 +271,7 @@ func viewOf(r checkResult) menuView {
 func menuFooter() string { return "Ternara lab · v" + version }
 
 // clientSpec is the client menu. Order must match the act* and tog* constants.
-func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyReport, install, undo, quit func()) ui.Spec {
+func clientSpec(initialMask uint32, toggle func(int), reconnect, check, bridges, copyReport, install, undo, quit func()) ui.Spec {
 	toggles := make([]ui.Toggle, len(clientToggles))
 	for i, d := range clientToggles {
 		idx := i
@@ -288,6 +303,7 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyRepo
 		Actions: []ui.Action{
 			{Title: "Переподключить", Fn: reconnect},
 			{Title: "Проверить", Fn: check},
+			{Title: "Подключить мосты РФ (из буфера)", Fn: bridges},
 			{Title: "Скопировать отчёт", Fn: copyReport},
 			{Title: "Установить защиту", Fn: install, Hidden: true},
 			{Title: "Выключить", Fn: undo},
@@ -301,7 +317,7 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, copyRepo
 // "Выключить" stops serving and "Включить" serves again; the tailnet node
 // stays up. "Выход" unloads the server's launchd job and exits, so launchd
 // does not start it again until the next login.
-func serverSpec(subAction func(slot, act int), unblockAll, disable, enable, quit func()) ui.Spec {
+func serverSpec(subAction func(slot, act int), unblockAll, addBridge, copyBridges, disable, enable, quit func()) ui.Spec {
 	return ui.Spec{
 		Title: "CTS …",
 		Lines: []string{
@@ -310,6 +326,7 @@ func serverSpec(subAction func(slot, act int), unblockAll, disable, enable, quit
 			"Адрес в tailnet: —",
 			"Туннель: ожидание (нет подключений)",
 			"",
+			"Мосты РФ: нет",
 			"Клиенты: нет",
 		},
 		SubMenus: ui.SubMenuSpec{
@@ -341,6 +358,8 @@ func serverSpec(subAction func(slot, act int), unblockAll, disable, enable, quit
 		SubMenusOverflow: true,
 		Actions: []ui.Action{
 			{Title: "Разрешить всех отключённых", Fn: unblockAll, Hidden: true},
+			{Title: "Подключить мост РФ (Yandex / VK)…", Fn: addBridge},
+			{Title: "Скопировать ключ мостов для клиента", Fn: copyBridges, Hidden: true},
 			{Title: "Выключить", Fn: disable},
 			{Title: "Включить", Fn: enable, Hidden: true},
 			{Title: "Выход", Fn: quit},
@@ -359,17 +378,19 @@ type serverState struct {
 	ACL     map[string]clientacl.Entry
 	Geo     map[string]geoip.Info
 	SelfGeo *geoip.Info
+	Bridges []bridge.BridgeStatus
 	Now     time.Time
 }
 
 type serverMenuView struct {
-	Title          string
-	Icon           ui.Icon
-	Lines          [srvNumLines]string
-	LoginVisible   bool
-	SubMenus       [srvMaxClientSlots]ui.SubMenuView
-	Overflow       string
-	ShowUnblockAll bool
+	Title           string
+	Icon            ui.Icon
+	Lines           [srvNumLines]string
+	LoginVisible    bool
+	SubMenus        [srvMaxClientSlots]ui.SubMenuView
+	Overflow        string
+	ShowUnblockAll  bool
+	ShowCopyBridges bool
 	SlotIPs        [srvMaxClientSlots]string
 	SlotAllIPs     [srvMaxClientSlots][]string
 	SlotLabels     [srvMaxClientSlots]string
@@ -660,10 +681,25 @@ func correlateClients(peers []tsn.PeerInfo, statsPeers []proxy.PeerStats, acl ma
 			continue
 		}
 		matchedStats[ip] = true
+		var pubIP string
+		var geoInfo *geoip.Info
+		var geoPending bool
+		if geoip.IsPublicIP(ip) {
+			pubIP = ip
+			if g, ok := geo[ip]; ok {
+				cp := g
+				geoInfo = &cp
+			} else {
+				geoPending = true
+			}
+		}
 		row := clientRow{
-			name:   ip,
-			ip:     ip,
-			allIPs: []string{ip},
+			name:       ip,
+			ip:         ip,
+			allIPs:     []string{ip},
+			publicIP:   pubIP,
+			geo:        geoInfo,
+			geoPending: geoPending,
 		}
 		mergePeerStatsIntoRow(&row, ps)
 		if ae, ok := acl[ip]; ok && !matchedACL[ip] {
@@ -854,6 +890,8 @@ func formatClientLink(c clientRow) string {
 		link = "напрямую P2P"
 	case c.relay != "":
 		link = "через реле DERP " + c.relay
+	case c.publicIP != "" && (c.activeConns > 0 || c.recent):
+		link = "через мост HTTPS"
 	case c.online:
 		link = "в сети (без трафика)"
 	default:
@@ -1155,6 +1193,7 @@ func serverView(s serverState) serverMenuView {
 	}
 
 	v.Lines[srvLineTargets] = formatTargetsLine(st.Hosts)
+	v.Lines[srvLineBridges] = formatBridgesLine(s.Bridges)
 
 	clients := correlateClients(s.Peers, st.Peers, s.ACL, s.Geo, now)
 	blockedTotal := 0
@@ -1207,8 +1246,28 @@ func serverView(s serverState) serverMenuView {
 	}
 
 	v.ShowUnblockAll = rules.ServerShowUnblockAll(uint32(blockedTotal))
+	v.ShowCopyBridges = rules.ServerShowCopyBridges(uint32(len(s.Bridges)))
 	v.LoginVisible = rules.ServerShowLogin(s.Mode, ts)
 	return v
+}
+
+func formatBridgesLine(bridges []bridge.BridgeStatus) string {
+	if len(bridges) == 0 {
+		return "Мосты РФ: нет"
+	}
+	parts := make([]string, 0, len(bridges))
+	for _, b := range bridges {
+		name := b.Name
+		if name == "" {
+			name = b.Host
+		}
+		if b.Ready > 0 {
+			parts = append(parts, fmt.Sprintf("%s (%d гот.)", name, b.Ready))
+		} else {
+			parts = append(parts, fmt.Sprintf("%s (переподкл.)", name))
+		}
+	}
+	return "Мосты РФ: " + strings.Join(parts, ", ")
 }
 
 // findServer picks the server node among the peers: by the IP or DNS
@@ -1322,6 +1381,7 @@ func reportInput(r checkResult, m reportMeta, logTail []string) report.Input {
 		ServerRelay:         r.Server.Relay,
 		TunnelOK:            r.TunnelOK,
 		TunnelErr:           r.TunnelErr,
+		Bridges:             append([]string(nil), r.Bridges...),
 		ExitIP:              r.ExitIP,
 		ExitCountry:         r.Country,
 		ExitErr:             r.ExitErr,
@@ -1332,6 +1392,13 @@ func reportInput(r checkResult, m reportMeta, logTail []string) report.Input {
 		DaemonPlist:         r.DaemonPlist,
 		Installed:           r.Installed,
 		LogTail:             logTail,
+	}
+	if r.TunnelOK {
+		if r.ActiveBridge != "" {
+			in.Route = "мост: " + r.ActiveBridge
+		} else {
+			in.Route = "Tailscale"
+		}
 	}
 	if r.StateErr != "" {
 		in.TSState = "ошибка: " + r.StateErr

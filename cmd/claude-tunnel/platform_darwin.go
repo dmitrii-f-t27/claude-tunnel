@@ -45,6 +45,16 @@ func pbcopy(text string) error {
 	return cmd.Run()
 }
 
+func pbpaste() (string, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/usr/bin/pbpaste").Output()
+	if err != nil {
+		return "", err
+	}
+	return string(out), nil
+}
+
 func macOSVersion() string {
 	v, err := syscall.Sysctl("kern.osproductversion")
 	if err != nil {

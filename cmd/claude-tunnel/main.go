@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"net"
 	"net/netip"
 	"os"
 	"os/signal"
@@ -24,6 +25,7 @@ import (
 	"syscall"
 	"time"
 
+	"claude-tunnel/internal/bridge"
 	"claude-tunnel/internal/clientacl"
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/geoip"
@@ -38,9 +40,10 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version            = "0.10.0"
+	version            = "0.11.0"
 	buildDate          = "dev"
 	embeddedServerAddr = ""
+	embeddedBridges    = ""
 )
 
 // probeSuffix is set only in a probe build, through
@@ -329,11 +332,16 @@ type serverCtl struct {
 	setEnabled func(bool)          // turns the proxy on or off
 	closePeer  func(...string) int // disconnects open sockets of target IPs
 	statsFn    func() proxy.Stats  // optional live proxy stats reader
-	acl        *clientacl.Store
-	geo        *geoip.Resolver
-	prompt     func(title, message, defaultVal string) (string, bool)
-	copyText   func(string) error
-	unload     func() error // unloads the server's launchd job
+	acl         *clientacl.Store
+	geo         *geoip.Resolver
+	bridgePool  *bridge.ProviderPool
+	bridgesFile string
+	prompt      func(title, message, defaultVal string) (string, bool)
+	copyText    func(string) error
+	pasteText   func() (string, error)
+	notice      func(string)
+	headless    bool
+	unload      func() error // unloads the server's launchd job
 	quit       func()
 	logf       func(format string, args ...any)
 	now        func() time.Time
@@ -473,6 +481,145 @@ func (s *serverCtl) unblockAll() {
 	s.refreshMenu()
 }
 
+func (s *serverCtl) notifyUser(msg string) {
+	if s.logf != nil {
+		s.logf("server: %s", msg)
+	}
+	if !s.headless && s.notice != nil {
+		s.notice(msg)
+	}
+}
+
+func (s *serverCtl) addBridge() {
+	if s.prompt == nil {
+		return
+	}
+	var defaultVal string
+	if s.pasteText != nil {
+		if clip, err := s.pasteText(); err == nil {
+			t := strings.TrimSpace(clip)
+			if t != "" && len(t) <= 4096 {
+				low := strings.ToLower(t)
+				if _, perr := bridge.ParseInput(t); perr == nil ||
+					strings.HasPrefix(low, "https://") ||
+					strings.HasPrefix(low, "wss://") ||
+					strings.Contains(t, "ctbridge://") {
+					defaultVal = t
+				}
+			}
+		}
+	}
+
+	raw, ok := s.prompt(
+		"Подключить мост РФ",
+		"Вставьте HTTPS-адрес контейнера Yandex Cloud / VK Cloud (https://...) или ссылку ctbridge://:",
+		defaultVal,
+	)
+	if !ok || strings.TrimSpace(raw) == "" {
+		return
+	}
+
+	var existing []bridge.Bridge
+	if s.bridgePool != nil {
+		existing = s.bridgePool.Bridges()
+	}
+
+	parsed, err := bridge.ParseInput(raw)
+	if err != nil {
+		trimmed := strings.TrimSpace(raw)
+		if !strings.Contains(trimmed, "#") &&
+			!strings.Contains(trimmed, "ctbridge://") &&
+			!strings.HasPrefix(trimmed, "{") &&
+			!strings.HasPrefix(trimmed, "[") {
+			normURL, nerr := bridge.NormalizeURL(trimmed)
+			if nerr != nil {
+				s.notifyUser("Некорректный адрес моста: " + nerr.Error())
+				return
+			}
+			secret := ""
+			for _, b := range existing {
+				if b.Enabled && len(b.Secret) >= 8 {
+					secret = b.Secret
+					break
+				}
+			}
+			if secret == "" {
+				for _, b := range existing {
+					if len(b.Secret) >= 8 {
+						secret = b.Secret
+						break
+					}
+				}
+			}
+			if secret == "" {
+				gen, gerr := bridge.GenerateSecret()
+				if gerr != nil {
+					s.notifyUser("Не удалось сгенерировать секрет: " + gerr.Error())
+					return
+				}
+				secret = gen
+			}
+			parsed = []bridge.Bridge{{
+				Name:    bridge.DetectProviderName(normURL),
+				URL:     normURL,
+				Secret:  secret,
+				Enabled: true,
+			}}
+		} else {
+			s.notifyUser("Не удалось разобрать настройки моста: " + err.Error())
+			return
+		}
+	}
+
+	merged := bridge.Merge(existing, parsed)
+	if s.bridgesFile != "" {
+		if err := bridge.SaveFile(s.bridgesFile, merged); err != nil {
+			s.notifyUser("Не удалось сохранить bridges.json: " + err.Error())
+			return
+		}
+	}
+	if s.bridgePool != nil {
+		s.bridgePool.SetBridges(merged)
+	}
+	if s.logf != nil {
+		s.logf("server: configured %d bridge(s) (added %s)", len(merged), parsed[0].Name)
+	}
+
+	shareLink, serr := bridge.EncodeShareLink(merged)
+	if serr == nil && s.copyText != nil {
+		secret := parsed[0].Secret
+		memo := fmt.Sprintf(
+			"Мост РФ подключён (%s).\n\n"+
+				"1) Укажите переменную среды контейнера:\nBRIDGE_SECRET=%s\n\n"+
+				"2) Ссылка для клиента (скопируйте -> меню T -> Подключить мосты РФ):\n%s\n",
+			parsed[0].Name, secret, shareLink,
+		)
+		if cerr := s.copyText(memo); cerr != nil && s.logf != nil {
+			s.logf("server: copy bridge memo: %v", cerr)
+		}
+	}
+	s.refreshMenu()
+	s.notifyUser(fmt.Sprintf("Мост %s добавлен. Переменная BRIDGE_SECRET и клиентская ссылка ctbridge:// скопированы в буфер обмена.", parsed[0].Name))
+}
+
+func (s *serverCtl) copyBridges() {
+	if s.bridgePool == nil {
+		return
+	}
+	link, err := bridge.EncodeShareLink(s.bridgePool.Bridges())
+	if err != nil {
+		s.notifyUser("Нет включённых мостов РФ для копирования.")
+		return
+	}
+	if s.copyText != nil {
+		if err := s.copyText(link); err != nil {
+			s.notifyUser("Не удалось скопировать ссылку: " + err.Error())
+			return
+		}
+	}
+	s.notifyUser("Клиентская ссылка ctbridge:// скопирована в буфер обмена.")
+}
+
 // act runs a menu action (rules.Act*).
 func (s *serverCtl) act(action uint32) {
 	if rules.ServerExits(action) {
@@ -540,6 +687,10 @@ func (s *serverCtl) drawLocked() {
 	if s.geo != nil {
 		selfGeo, geoSnap = s.geo.Snapshot()
 	}
+	var bridges []bridge.BridgeStatus
+	if s.bridgePool != nil {
+		bridges = s.bridgePool.Status()
+	}
 	v := serverView(serverState{
 		Mode:    s.mode,
 		State:   s.state,
@@ -550,6 +701,7 @@ func (s *serverCtl) drawLocked() {
 		ACL:     aclSnap,
 		Geo:     geoSnap,
 		SelfGeo: selfGeo,
+		Bridges: bridges,
 		Now:     now,
 	})
 	s.view = v
@@ -566,6 +718,7 @@ func (s *serverCtl) drawLocked() {
 	}
 	s.h.SetSubMenuOverflow(v.Overflow)
 	s.h.SetActionVisible(srvActUnblockAll, v.ShowUnblockAll)
+	s.h.SetActionVisible(srvActCopyBridges, v.ShowCopyBridges)
 	s.h.SetLogin(word(v.LoginVisible, s.authURL, ""))
 }
 
@@ -737,6 +890,13 @@ func runServer(o options, exe string) int {
 		Logf:     logger.Printf,
 		OnChange: triggerNotify,
 	}
+	bridgesFile := filepath.Join(dir, bridge.FileName)
+	initialBridges, brErr := bridge.LoadFile(bridgesFile)
+	if brErr != nil && !os.IsNotExist(brErr) {
+		logger.Printf("server: load %s: %v", bridge.FileName, brErr)
+	}
+	bridgePool := bridge.NewProviderPool(func(c net.Conn) { px.ServeConn(c) }, triggerNotify, logger.Printf, nil)
+	bridgePool.SetBridges(initialBridges)
 
 	stopSleep := startSleepInhibitor(logger)
 	if rules.ServerWritesAgent(inBundle(exe), o.noSystem) && homeErr == nil {
@@ -757,26 +917,32 @@ func runServer(o options, exe string) int {
 		})
 	}
 	cleanup := func() {
+		bridgePool.Close()
 		ln.Close()
 		node.Close()
 		geo.Close()
 		stopSleep()
 	}
 	ctl = &serverCtl{
-		setEnabled: px.SetEnabled,
-		closePeer:  px.ClosePeer,
-		statsFn:    px.Stats,
-		acl:        acl,
-		geo:        geo,
-		prompt:     ui.Prompt,
-		copyText:   pbcopy,
-		unload:     unloadServerAgent,
-		quit:       quit,
-		logf:       logger.Printf,
-		inBundle:   inBundle(exe),
-		noSystem:   o.noSystem,
-		mode:       rules.ModeOn,
-		ips:        joinIPs(nil),
+		setEnabled:  px.SetEnabled,
+		closePeer:   px.ClosePeer,
+		statsFn:     px.Stats,
+		acl:         acl,
+		geo:         geo,
+		bridgePool:  bridgePool,
+		bridgesFile: bridgesFile,
+		prompt:      ui.Prompt,
+		copyText:    pbcopy,
+		pasteText:   pbpaste,
+		notice:      ui.Notice,
+		headless:    o.headless,
+		unload:      unloadServerAgent,
+		quit:        quit,
+		logf:        logger.Printf,
+		inBundle:    inBundle(exe),
+		noSystem:    o.noSystem,
+		mode:        rules.ModeOn,
+		ips:         joinIPs(nil),
 	}
 	go func() {
 		err := px.Serve(ln)
@@ -821,6 +987,14 @@ func runServer(o options, exe string) int {
 			}
 		}
 
+		lookupStatsGeo := func(st proxy.Stats) {
+			for _, ps := range st.Peers {
+				if geoip.IsPublicIP(ps.IP) {
+					geo.Lookup(ps.IP)
+				}
+			}
+		}
+
 		pollStatus := func() {
 			ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 			state, authURL, ips, err := node.Status(ctx)
@@ -843,6 +1017,7 @@ func runServer(o options, exe string) int {
 				}
 			}
 			st := px.Stats()
+			lookupStatsGeo(st)
 			ctl.update(state, authURL, joinIPs(ips), err, peers, peersErr, st)
 			armGrace(st)
 		}
@@ -864,6 +1039,7 @@ func runServer(o options, exe string) int {
 				pollStatus()
 			case <-notify:
 				st := px.Stats()
+				lookupStatsGeo(st)
 				ctl.updateStats(st)
 				armGrace(st)
 			case <-graceCh:
@@ -878,6 +1054,8 @@ func runServer(o options, exe string) int {
 	spec := serverSpec(
 		ctl.subMenuAction,
 		ctl.unblockAll,
+		ctl.addBridge,
+		ctl.copyBridges,
 		func() { ctl.act(rules.ActDisable) },
 		func() { ctl.act(rules.ActEnable) },
 		func() { ctl.act(rules.ActQuit) },

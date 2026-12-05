@@ -30,6 +30,14 @@ func TestExtractPublicIP(t *testing.T) {
 			t.Errorf("%s: ExtractPublicIP(%q, %v) = %q, want %q", tc.name, tc.curAddr, tc.addrs, got, tc.want)
 		}
 	}
+	if !IsPublicIP("203.0.113.42") || !IsPublicIP("2606:4700:4700::1111") {
+		t.Error("expected public IPv4/IPv6 to be accepted by IsPublicIP")
+	}
+	for _, bad := range []string{"", "10.0.0.1", "100.64.0.1", "127.0.0.1", "fd7a:115c:a1e0::1", "not-an-ip"} {
+		if IsPublicIP(bad) {
+			t.Errorf("IsPublicIP(%q) = true, want false", bad)
+		}
+	}
 }
 
 func TestFlagCountryAndDERP(t *testing.T) {
