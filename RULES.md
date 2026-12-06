@@ -38,7 +38,8 @@
 - Обратимые CLI-конфиги (`~/.claude/settings.json`, `~/.codex/config.toml` с учётом произвольных `[table]`-заголовков, `~/.gemini/.env`): клиент никогда не создаёт отсутствующие каталоги `~/.codex` и `~/.gemini`, хранит `.orig` и state-запись, и при «Выключить» / `-uninstall` или снятии ручной галочки не затирает ручные правки пользователя.
 - Распознавание процесса на macOS (`internal/procid`): в `netstat -anv -p tcp` имена процессов содержат пробелы и обрезаются до 16 символов, а также присутствуют парные серверные сокеты (`local` с портом прокси). Парсер берёт только клиентские `ESTABLISHED`-сокеты (`foreign` = порт прокси) и уточняет путь через `ps -p <pid> -o args=`; `cmdline` никогда не пишется в лог.
 - Клиент не меняет системные настройки при флаге `-no-system`, переменной окружения `CLAUDE_TUNNEL_NO_SYSTEM`, наличии серверного state-каталога (`ClaudeTunnelServer`) или запуске из App Translocation / read-only тома.
-- Клиентский значок `T` (решение `cl_client_icon` в `specs/client_rules.t27`, рендер `renderTImage` 32×32 PNG / 32-bpp DIB `.ico` с микро-ореолом у жёлтой `T`, подсказка `"T — ..."`): зелёная `T` (`IconTGreen`) допустима **только** когда одновременно работает туннель и доказана блокировка прямого доступа к Claude по IPv4 и IPv6; жёлтая `T` (`IconTYellow`) при открытом прямом доступе или проблеме с туннелем при наличии интернета (`status.InternetReachable`); серая `T` (`IconTGray`), когда нет ни туннеля, ни публичного интернета. На macOS клиент задаёт `Title: ""` + `Icon` (`NSImageOnly` в `systray_darwin.m`); сервер `CTS` сохраняет текстовый заголовок и галочку.
+- Клиентский значок `T` (решение `cl_client_icon` в `specs/client_rules.t27`, рендер `renderTImage` 32×32 PNG / 32-bpp DIB `.ico` с микро-ореолом у жёлтой `T`, подсказка `"T — ..."`): зелёная `T` (`IconTGreen`) включается всегда, когда работает туннель (`tunnel_ok == true`, независимо от `v4_blocked`/`v6_blocked` — те остаются в подписи и в пункте «Прямой доступ к Claude: закрыт / ОТКРЫТ»); жёлтая `T` (`IconTYellow`), когда туннель не работает, но есть публичный интернет (`internet_ok`); серая `T` (`IconTGray`), когда нет ни туннеля, ни публичного интернета. При отсутствии `pf` / правил брандмауэра (или открытом прямом доступе при работающем туннеле) `collect` поднимает `ProtectionMissing`, показывая «Установить защиту» (`sysconf.Reapply`, без затирания `backup/proxies.json`).
+- Бесшовная миграция клиента (`acquireLockWithTakeover` при `lock.ErrBusy` и `!o.uninstall`, `sysconf.SyncAutostart` без root/UAC при запуске установленного клиента, удаление устаревшего `/Applications/Claude Tunnel.app` из `TernaraTunnel.app`): при обновлении поверх запущенного клиента сначала выполняется мягкое вытеснение (`SIGTERM` на macOS и `bootout` устаревшего `LaunchAgent`, затем `SIGKILL` после 2.5 с при сохранении блокировки, на Windows — `CreateToolhelp32Snapshot` + проверка слушателя `127.0.0.1:17890`), сокеты `17890`/`17891` дожидаются освобождения до 2 с, а матчер строго отклоняет `claude-tunnel-server` и `claude-tunnel-bridge`. На macOS клиент задаёт `Title: ""` + `Icon` (`NSImageOnly` в `systray_darwin.m`).
 
 ### Сервер, `launchd` и отказ от плохого пути
 - Сервер отказывается запускаться со смонтированного `.dmg` (read-only том) или из App Translocation (`sv_bad_place`).
@@ -96,11 +97,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.14.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.14.1 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.0.dmg
-NO_SEED=1 VERSION=0.14.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.1.dmg
+NO_SEED=1 VERSION=0.14.1 bash scripts/build-windows.sh
 ```
 
 ---

@@ -338,10 +338,12 @@ func pureClientTitleOK(tunnelOK, v4Blocked, v6Blocked bool) bool {
 }
 
 func pureClientIcon(tunnelOK, v4Blocked, v6Blocked, internetOK bool) uint32 {
-	if pureClientTitleOK(tunnelOK, v4Blocked, v6Blocked) {
+	_ = v4Blocked
+	_ = v6Blocked
+	if tunnelOK {
 		return pureCLIconGreen
 	}
-	if tunnelOK || internetOK {
+	if internetOK {
 		return pureCLIconYellow
 	}
 	return pureCLIconGray

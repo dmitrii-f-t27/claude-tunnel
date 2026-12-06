@@ -87,7 +87,7 @@ pub const CL_SITES_UNCHECKED : u32 = 2;
 pub const CL_ALERT_REBUILD : u32 = 1;
 pub const CL_ALERT_NO_PROTECTION : u32 = 2;
 
-; Client tray icon state: gray (no internet), yellow (tunnel problem / direct open), green (OK).
+; Client tray icon state: gray (no internet), yellow (no tunnel, internet reachable), green (tunnel works).
 pub const CL_ICON_GRAY : u32 = 0;
 pub const CL_ICON_YELLOW : u32 = 1;
 pub const CL_ICON_GREEN : u32 = 2;
@@ -150,10 +150,12 @@ pub fn cl_title_ok(tunnel_ok: bool, v4_blocked: bool, v6_blocked: bool) -> bool 
     return tunnel_ok and v4_blocked and v6_blocked;
 }
 
-; The client tray icon from tunnel reachability, IPv4/IPv6 direct-block proof, and internet availability.
+; The client tray icon from tunnel reachability and internet availability.
+; Direct-block flags stay in the signature for parity and never block the green icon while the tunnel works.
 pub fn cl_client_icon(tunnel_ok: bool, v4_blocked: bool, v6_blocked: bool, internet_ok: bool) -> u32 {
-    if (cl_title_ok(tunnel_ok, v4_blocked, v6_blocked)) { return CL_ICON_GREEN; }
-    if (tunnel_ok or internet_ok) { return CL_ICON_YELLOW; }
+    if (tunnel_ok) { return CL_ICON_GREEN; }
+    if (v4_blocked and v6_blocked and internet_ok) { return CL_ICON_YELLOW; }
+    if (internet_ok) { return CL_ICON_YELLOW; }
     return CL_ICON_GRAY;
 }
 
@@ -549,12 +551,12 @@ test cl_client_icon_table {
     assert cl_client_icon(false, true, false, true) == CL_ICON_YELLOW;
     assert cl_client_icon(false, true, true, false) == CL_ICON_GRAY;
     assert cl_client_icon(false, true, true, true) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, false, false, false) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, false, false, true) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, false, true, false) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, false, true, true) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, true, false, false) == CL_ICON_YELLOW;
-    assert cl_client_icon(true, true, false, true) == CL_ICON_YELLOW;
+    assert cl_client_icon(true, false, false, false) == CL_ICON_GREEN;
+    assert cl_client_icon(true, false, false, true) == CL_ICON_GREEN;
+    assert cl_client_icon(true, false, true, false) == CL_ICON_GREEN;
+    assert cl_client_icon(true, false, true, true) == CL_ICON_GREEN;
+    assert cl_client_icon(true, true, false, false) == CL_ICON_GREEN;
+    assert cl_client_icon(true, true, false, true) == CL_ICON_GREEN;
     assert cl_client_icon(true, true, true, false) == CL_ICON_GREEN;
     assert cl_client_icon(true, true, true, true) == CL_ICON_GREEN;
 }

@@ -9,6 +9,7 @@ import (
 	"log"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"claude-tunnel/internal/config"
+	"claude-tunnel/internal/sysconf"
 )
 
 var errUnloadUnderTest = errors.New("server: unloading the launchd job is not allowed under go test")
@@ -64,7 +66,64 @@ func macOSVersion() string {
 }
 
 func protectionInstalled() bool {
-	return exists(config.DaemonPlistFile)
+	return exists(config.DaemonPlistFile) && sysconf.FirewallRulesExist()
+}
+
+func evictOldClient(exe string, force bool, logger *log.Logger) {
+	if testing.Testing() {
+		return
+	}
+	uid := os.Getuid()
+	if !force && os.Getenv("XPC_SERVICE_NAME") != config.ClientAgentLabel {
+		if home, err := os.UserHomeDir(); err == nil {
+			plistPath := config.AgentPlistPath(home, config.ClientAgentLabel)
+			if data, rerr := os.ReadFile(plistPath); rerr == nil && !strings.Contains(string(data), exe) {
+				ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				cmd := exec.CommandContext(ctx, "/bin/launchctl", "bootout", fmt.Sprintf("gui/%d/%s", uid, config.ClientAgentLabel))
+				cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+				_ = cmd.Run()
+				cancel()
+			}
+		}
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	out, err := exec.CommandContext(ctx, "/bin/ps", "-u", strconv.Itoa(uid), "-o", "pid=,command=").Output()
+	if err != nil {
+		return
+	}
+	pids := findOldClientPIDsDarwin(string(out), os.Getpid())
+	sig := syscall.SIGTERM
+	if force {
+		sig = syscall.SIGKILL
+	}
+	for _, pid := range pids {
+		if logger != nil {
+			logger.Printf("client: evicting old pid %d (force=%v)", pid, force)
+		}
+		_ = syscall.Kill(pid, sig)
+	}
+}
+
+func cleanupLegacyClientApp(exe, appsDir string, logger *log.Logger) {
+	cleanExe := filepath.Clean(exe)
+	newPrefix := filepath.Clean(filepath.Join(appsDir, "TernaraTunnel.app")) + string(filepath.Separator)
+	if !strings.HasPrefix(cleanExe, newPrefix) {
+		return
+	}
+	legacyApp := filepath.Join(appsDir, "Claude Tunnel.app")
+	if !exists(legacyApp) {
+		return
+	}
+	if err := os.RemoveAll(legacyApp); err != nil {
+		if logger != nil {
+			logger.Printf("client: remove legacy app %s: %v", legacyApp, err)
+		}
+		return
+	}
+	if logger != nil {
+		logger.Printf("client: removed legacy app %s", legacyApp)
+	}
 }
 
 func startSleepInhibitor(logger *log.Logger) func() {

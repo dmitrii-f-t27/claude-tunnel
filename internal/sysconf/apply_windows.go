@@ -252,11 +252,31 @@ func FirewallRulesExist() bool {
 	return true
 }
 
-// Apply makes the Windows client system changes: back up and set WinINet PAC
-// AutoConfigURL, set Claude Code's HTTPS_PROXY, register HKCU Run autostart,
-// install the Windows Defender Firewall outbound block rules (one UAC prompt),
-// and write installed.json.
-func Apply(r Runner, p Paths) error {
+// SyncAutostart updates HKCU\...\Run\ClaudeTunnel to point at p.Exe without
+// UAC elevation when the client is already installed.
+func SyncAutostart(p Paths) error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	if exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
+	if !IsInstalled(p) {
+		return nil
+	}
+	want := formatWindowsRunValue(p.Exe)
+	k, err := registry.OpenKey(registry.CURRENT_USER, runKeyPath, registry.QUERY_VALUE)
+	if err == nil {
+		cur, _, getErr := k.GetStringValue(runValueName)
+		_ = k.Close()
+		if getErr == nil && cur == want {
+			return nil
+		}
+	}
+	return setWindowsRunKey(p.Exe, true)
+}
+
+func apply(r Runner, p Paths, force bool) error {
 	_ = r
 	if err := p.check(); err != nil {
 		return err
@@ -264,7 +284,7 @@ func Apply(r Runner, p Paths) error {
 	if exists(p.ServerStateDir) {
 		return ErrServerMachine
 	}
-	if IsInstalled(p) {
+	if !force && IsInstalled(p) {
 		return nil
 	}
 
@@ -305,6 +325,21 @@ func Apply(r Runner, p Paths) error {
 		return err
 	}
 	return writeFile(p.Installed, append(data, '\n'), 0o600)
+}
+
+// Apply makes the Windows client system changes: back up and set WinINet PAC
+// AutoConfigURL, set Claude Code's HTTPS_PROXY, register HKCU Run autostart,
+// install the Windows Defender Firewall outbound block rules (one UAC prompt),
+// and write installed.json.
+func Apply(r Runner, p Paths) error {
+	return apply(r, p, false)
+}
+
+// Reapply reinstalls the Windows Defender Firewall block rules, PAC,
+// Claude Code HTTPS_PROXY, and HKCU Run autostart without overwriting
+// existing backup/proxies.json.
+func Reapply(r Runner, p Paths) error {
+	return apply(r, p, true)
 }
 
 // Undo reverses Apply on Windows: removes the Windows Defender Firewall rules

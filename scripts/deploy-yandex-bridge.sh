@@ -115,7 +115,7 @@ print(secret)
 PY
 )"
 
-IMAGE="cr.yandex/$REG_ID/$CONTAINER_NAME:v0.14.0"
+IMAGE="cr.yandex/$REG_ID/$CONTAINER_NAME:v0.14.1"
 echo "==> building and pushing $IMAGE"
 docker build --platform linux/amd64 -f "$ROOT/deploy/bridge/Dockerfile" -t "$IMAGE" "$ROOT"
 docker push "$IMAGE"

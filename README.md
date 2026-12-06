@@ -33,10 +33,14 @@ archived as `TernaraTunnel-<version>-windows-x64.zip`):
   and WinINet `AutoConfigURL` points browsers at `http://127.0.0.1:17891/proxy.pac`.
 - The client refuses to change the system on the server Mac, and a client bundle that
   carries a host-guard list refuses to start on the Macs named in it.
-- The client shows a minimalist `T` tray/menu-bar icon (tooltip `"T"` / `"T — …"`): green only
-  when the tunnel works and direct access to Claude is blocked on both IPv4 and IPv6,
-  yellow when direct access is open or internet is reachable but the tunnel is down, and
-  gray when neither the tunnel nor public internet is reachable.
+- The client shows a minimalist `T` tray/menu-bar icon (tooltip `"T"` / `"T — …"`): green whenever
+  the tunnel works, yellow when the tunnel is down but public internet is reachable, and
+  gray when neither the tunnel nor public internet is reachable. Direct access status is
+  still shown in the menu (`Прямой доступ к Claude: закрыт / ОТКРЫТ`), and missing pf/firewall
+  protection surfaces «Установить защиту» (`sysconf.Reapply`). On launch, an updated client
+  seamlessly replaces an older running client instance (`acquireLockWithTakeover`), syncs
+  autostart without elevated privileges (`sysconf.SyncAutostart`), and removes legacy
+  `/Applications/Claude Tunnel.app` when running from `/Applications/TernaraTunnel.app`.
 
 **A seeded client bundle is a credential, never publish it.** `scripts/build.sh` can put a
 Tailscale node state into the client bundle (`build/seed/`), so the laptop joins without a
@@ -96,9 +100,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.14.0 bash scripts/build.sh
+VERSION=0.14.1 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.14.0 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.14.1 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/TernaraTunnel-<version>.dmg`) comes only from an
@@ -106,10 +110,10 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address, bridge config or a host list.
 
 ```
-NO_SEED=1 VERSION=0.14.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.14.1 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.0.dmg
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.1.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):

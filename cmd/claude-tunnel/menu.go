@@ -215,8 +215,8 @@ func directWord(code int) string {
 
 // viewOf maps check results to the menu icon, tooltip, and lines. The
 // decisions are in specs/client_rules.t27; this function only adds the texts.
-// Green ("T — Туннель работает") needs a working tunnel and proven direct IPv4+IPv6
-// blocking; "закрыт" needs a working tunnel in the same run.
+// Green ("T — Туннель работает") turns on whenever the tunnel works;
+// "закрыт" needs a working tunnel and proven IPv4+IPv6 direct blocking.
 func viewOf(r checkResult) menuView {
 	var v menuView
 	v.Title = ""

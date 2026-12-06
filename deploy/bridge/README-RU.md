@@ -24,15 +24,15 @@
    Скрипт создаст реестр и контейнер `ternara-bridge`, соберёт образ `deploy/bridge/Dockerfile`, выставит `BRIDGE_SECRET` и сохранит URL в настройки `CTS`.
 2. Или вручную: создайте реестр и соберите образ из корня репозитория:
    ```sh
-   docker build --platform linux/amd64 -f deploy/bridge/Dockerfile -t cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.0 .
-   docker push cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.0
+   docker build --platform linux/amd64 -f deploy/bridge/Dockerfile -t cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.1 .
+   docker push cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.1
    ```
 3. Разверните ревизию в **Yandex Cloud Serverless Containers** (порт `8080`, память `128 MB`, минимум экземпляров `1` или `0` по желанию, переменная среды `BRIDGE_SECRET=<ВАШ_СЕКРЕТ>`):
    ```sh
    yc serverless container create --name claude-tunnel-bridge
    yc serverless container revision deploy \
      --container-name claude-tunnel-bridge \
-     --image cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.0 \
+     --image cr.yandex/<REGISTRY_ID>/claude-tunnel-bridge:v0.14.1 \
      --cores 1 --memory 128MB --concurrency 16 --execution-timeout 60s \
      --service-account-id <SA_ID> \
      --environment BRIDGE_SECRET=<ВАШ_СЕКРЕТ>

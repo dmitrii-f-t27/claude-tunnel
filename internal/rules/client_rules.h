@@ -178,10 +178,13 @@ bool cl_title_ok(bool tunnel_ok, bool v4_blocked, bool v6_blocked) {
 }
 
 uint32_t cl_client_icon(bool tunnel_ok, bool v4_blocked, bool v6_blocked, bool internet_ok) {
-    if (cl_title_ok(tunnel_ok, v4_blocked, v6_blocked)) {
+    if (tunnel_ok) {
         return CL_ICON_GREEN;
     }
-    if ((tunnel_ok || internet_ok)) {
+    if (((v4_blocked && v6_blocked) && internet_ok)) {
+        return CL_ICON_YELLOW;
+    }
+    if (internet_ok) {
         return CL_ICON_YELLOW;
     }
     return CL_ICON_GRAY;
@@ -586,12 +589,12 @@ void test_cl_client_icon_table(void) {
     assert((cl_client_icon(false, true, false, true) == CL_ICON_YELLOW));
     assert((cl_client_icon(false, true, true, false) == CL_ICON_GRAY));
     assert((cl_client_icon(false, true, true, true) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, false, false, false) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, false, false, true) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, false, true, false) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, false, true, true) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, true, false, false) == CL_ICON_YELLOW));
-    assert((cl_client_icon(true, true, false, true) == CL_ICON_YELLOW));
+    assert((cl_client_icon(true, false, false, false) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, false, false, true) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, false, true, false) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, false, true, true) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, true, false, false) == CL_ICON_GREEN));
+    assert((cl_client_icon(true, true, false, true) == CL_ICON_GREEN));
     assert((cl_client_icon(true, true, true, false) == CL_ICON_GREEN));
     assert((cl_client_icon(true, true, true, true) == CL_ICON_GREEN));
 }

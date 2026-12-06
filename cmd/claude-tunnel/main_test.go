@@ -20,6 +20,7 @@ import (
 	"claude-tunnel/internal/config"
 	"claude-tunnel/internal/forward"
 	"claude-tunnel/internal/geoip"
+	"claude-tunnel/internal/lock"
 	"claude-tunnel/internal/proxy"
 	"claude-tunnel/internal/report"
 	"claude-tunnel/internal/rules"
@@ -331,7 +332,7 @@ func TestViewOf(t *testing.T) {
 			lineTunnel: "Туннель: нет",
 			lineDirect: "Прямой доступ к Claude: не проверено",
 		}, "", false}},
-		{"direct open", mod(func(r *checkResult) { r.V6Blocked = false }), want{ui.IconTYellow, tipYellow, map[int]string{
+		{"direct open", mod(func(r *checkResult) { r.V6Blocked = false }), want{ui.IconTGreen, tipGreen, map[int]string{
 			lineDirect: "Прямой доступ к Claude: ОТКРЫТ",
 		}, "", false}},
 		{"direct open without tunnel", mod(func(r *checkResult) { r.TunnelOK, r.V4Blocked = false, false }), want{ui.IconTYellow, tipYellow, map[int]string{
@@ -388,10 +389,10 @@ func refViewOf(r checkResult) menuView {
 	directBlocked := r.V4Blocked && r.V6Blocked
 	v.Title = ""
 	switch {
-	case r.TunnelOK && directBlocked:
+	case r.TunnelOK:
 		v.Icon = ui.IconTGreen
 		v.Tooltip = "T — Туннель работает"
-	case r.TunnelOK || r.InternetOK:
+	case r.InternetOK:
 		v.Icon = ui.IconTYellow
 		v.Tooltip = "T — Туннель не работает"
 	default:
@@ -1704,5 +1705,168 @@ func TestSyncBridgesFromServerE2E(t *testing.T) {
 	cnt3, upd3, ok3 := syncBridgesFromProxy(ctx, fwdLn.Addr().String(), dialer, bridgesPath, nil)
 	if !ok3 || !upd3 || cnt3 != 2 || len(dialer.Bridges()) != 2 {
 		t.Fatalf("updated sync = (cnt=%d, upd=%v, ok=%v, len=%d), want (2, true, true, 2)", cnt3, upd3, ok3, len(dialer.Bridges()))
+	}
+}
+
+func TestFindOldClientPIDsDarwin(t *testing.T) {
+	psOut := strings.Join([]string{
+		"    1 /sbin/launchd",
+		"  200 /Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel",
+		"  201 /Applications/TernaraTunnel.app/Contents/MacOS/claude-tunnel -headless",
+		"  202 /usr/local/bin/claude-tunnel -no-system",
+		"  203 /Applications/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server",
+		"  204 /Applications/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server",
+		"  205 /usr/local/bin/claude-tunnel-bridge -listen :8080",
+		"  206 /usr/local/bin/claude-tunnel -mode server",
+		"  207 /usr/local/bin/claude-tunnel -mode=server",
+		"  208 /Applications/TernaraTunnel.app/Contents/MacOS/claude-tunnel",
+		"  209 grep claude-tunnel",
+		"  210 /Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel-helper",
+	}, "\n")
+	got := findOldClientPIDsDarwin(psOut, 208)
+	want := "200,201,202"
+	var gotStr []string
+	for _, p := range got {
+		gotStr = append(gotStr, fmt.Sprintf("%d", p))
+	}
+	if strings.Join(gotStr, ",") != want {
+		t.Fatalf("findOldClientPIDsDarwin = %v, want [%s]", got, want)
+	}
+}
+
+func TestIsClientExeNameWindows(t *testing.T) {
+	cases := []struct {
+		name string
+		want bool
+	}{
+		{"TernaraTunnel.exe", true},
+		{`C:\Program Files\TernaraTunnel\TernaraTunnel-0.14.1.exe`, true},
+		{`C:\Users\User\Downloads\TernaraTunnel-0.14.0 (1).exe`, true},
+		{"Claude Tunnel.exe", true},
+		{"claude-tunnel.exe", true},
+		{"T.exe", true},
+		{"T-0.14.1.exe", true},
+		{"T-v0.14.1.exe", true},
+		{"T-rex.exe", false},
+		{"claude-tunnel-server.exe", false},
+		{"TernaraTunnel Server.exe", false},
+		{"claude-tunnel-bridge.exe", false},
+		{"notepad.exe", false},
+		{"", false},
+	}
+	for _, tc := range cases {
+		if got := isClientExeNameWindows(tc.name); got != tc.want {
+			t.Errorf("isClientExeNameWindows(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}
+
+func TestAcquireLockWithTakeover(t *testing.T) {
+	fakeLk := &lock.Lock{}
+	busyErr := fmt.Errorf("wrap: %w", lock.ErrBusy)
+
+	// 1. Immediate success without eviction.
+	var evicts []bool
+	lk, taken, err := acquireLockWithTakeover(
+		func() (*lock.Lock, error) { return fakeLk, nil },
+		true,
+		func(force bool) { evicts = append(evicts, force) },
+		func(time.Duration) {},
+		4*time.Second,
+	)
+	if err != nil || taken || lk != fakeLk || len(evicts) != 0 {
+		t.Fatalf("immediate = (%p, %v, %v, evicts=%v)", lk, taken, err, evicts)
+	}
+
+	// 2. allowTakeover=false returns ErrBusy immediately without evict.
+	evicts = nil
+	lk, taken, err = acquireLockWithTakeover(
+		func() (*lock.Lock, error) { return nil, busyErr },
+		false,
+		func(force bool) { evicts = append(evicts, force) },
+		func(time.Duration) {},
+		4*time.Second,
+	)
+	if !errors.Is(err, lock.ErrBusy) || taken || lk != nil || len(evicts) != 0 {
+		t.Fatalf("no-takeover = (%p, %v, %v, evicts=%v)", lk, taken, err, evicts)
+	}
+
+	// 3. Soft eviction succeeds on 3rd attempt (force=false only).
+	attempts := 0
+	evicts = nil
+	lk, taken, err = acquireLockWithTakeover(
+		func() (*lock.Lock, error) {
+			attempts++
+			if attempts <= 2 {
+				return nil, busyErr
+			}
+			return fakeLk, nil
+		},
+		true,
+		func(force bool) { evicts = append(evicts, force) },
+		func(time.Duration) {},
+		4*time.Second,
+	)
+	if err != nil || !taken || lk != fakeLk || len(evicts) != 1 || evicts[0] {
+		t.Fatalf("soft takeover = (%p, %v, %v, evicts=%v)", lk, taken, err, evicts)
+	}
+
+	// 4. Escalates to evict(true) after 2.5s soft window and succeeds.
+	attempts = 0
+	evicts = nil
+	lk, taken, err = acquireLockWithTakeover(
+		func() (*lock.Lock, error) {
+			attempts++
+			if attempts <= 26 { // 1 initial + 25 soft polls (2.5s)
+				return nil, busyErr
+			}
+			return fakeLk, nil
+		},
+		true,
+		func(force bool) { evicts = append(evicts, force) },
+		func(time.Duration) {},
+		4*time.Second,
+	)
+	if err != nil || !taken || lk != fakeLk || len(evicts) != 2 || evicts[0] || !evicts[1] {
+		t.Fatalf("force escalation = (%p, %v, %v, evicts=%v)", lk, taken, err, evicts)
+	}
+
+	// 5. Persistent ErrBusy expires after timeout with soft + force evictions.
+	evicts = nil
+	_, taken, err = acquireLockWithTakeover(
+		func() (*lock.Lock, error) { return nil, busyErr },
+		true,
+		func(force bool) { evicts = append(evicts, force) },
+		func(time.Duration) {},
+		4*time.Second,
+	)
+	if !errors.Is(err, lock.ErrBusy) || taken || len(evicts) != 2 || evicts[0] || !evicts[1] {
+		t.Fatalf("timeout = (%v, %v, evicts=%v)", taken, err, evicts)
+	}
+}
+
+func TestCleanupLegacyClientApp(t *testing.T) {
+	appsDir := t.TempDir()
+	newExe := filepath.Join(appsDir, "TernaraTunnel.app", "Contents", "MacOS", "claude-tunnel")
+	if err := os.MkdirAll(filepath.Dir(newExe), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacy := filepath.Join(appsDir, "Claude Tunnel.app", "Contents", "MacOS")
+	if err := os.MkdirAll(legacy, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	legacyApp := filepath.Join(appsDir, "Claude Tunnel.app")
+
+	// Running from outside TernaraTunnel.app does NOT remove legacy app.
+	outsideExe := filepath.Join(appsDir, "Other.app", "Contents", "MacOS", "claude-tunnel")
+	cleanupLegacyClientApp(outsideExe, appsDir, nil)
+	if _, err := os.Stat(legacyApp); err != nil {
+		t.Fatalf("legacy app deleted when running outside TernaraTunnel.app: %v", err)
+	}
+
+	// Running from TernaraTunnel.app removes legacy Claude Tunnel.app.
+	cleanupLegacyClientApp(newExe, appsDir, nil)
+	if _, err := os.Stat(legacyApp); !os.IsNotExist(err) {
+		t.Fatalf("legacy app still exists after cleanup: %v", err)
 	}
 }

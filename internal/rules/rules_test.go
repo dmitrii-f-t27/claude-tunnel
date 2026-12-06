@@ -196,7 +196,7 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ClientIcon constants", ClientIconGray == 0 && ClientIconYellow == 1 && ClientIconGreen == 2)
 	check("ClientIcon", ClientIcon(true, true, true, false) == ClientIconGreen &&
 		ClientIcon(false, true, true, true) == ClientIconYellow &&
-		ClientIcon(true, false, true, false) == ClientIconYellow &&
+		ClientIcon(true, false, true, false) == ClientIconGreen &&
 		ClientIcon(false, true, true, false) == ClientIconGray)
 	check("ClientDirect", ClientDirect(true, true, true) == DirectClosed && ClientDirect(false, true, true) == DirectUnchecked &&
 		ClientDirect(true, false, true) == DirectOpen)

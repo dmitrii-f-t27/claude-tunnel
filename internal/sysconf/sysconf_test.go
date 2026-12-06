@@ -8,6 +8,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"claude-tunnel/internal/appcfg"
 	"claude-tunnel/internal/config"
@@ -875,5 +876,122 @@ func TestWindowsHelpers(t *testing.T) {
 		!strings.Contains(uninst, `delete rule name="Claude Tunnel Block Direct IPv6"`) ||
 		!strings.Contains(uninst, "exit /b 0") {
 		t.Fatalf("uninstall cmd unexpected: %s", uninst)
+	}
+}
+
+func TestSyncAutostart(t *testing.T) {
+	p, tmp := testPaths(t)
+
+	// Not installed yet -> no-op without writing AgentPlist.
+	if err := SyncAutostart(p); err != nil {
+		t.Fatalf("SyncAutostart uninstalled: %v", err)
+	}
+	if _, err := os.Stat(p.AgentPlist); !os.IsNotExist(err) {
+		t.Fatalf("AgentPlist created while uninstalled")
+	}
+
+	// Installed with old exe in plist -> updated to new p.Exe without Runner.
+	oldExe := filepath.Join(tmp, "Claude Tunnel.app", "Contents", "MacOS", "claude-tunnel")
+	if err := os.MkdirAll(filepath.Dir(p.Installed), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.Installed, []byte(`{"version":1}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p.AgentPlist), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p.AgentPlist, []byte(AgentPlist(config.ClientAgentLabel, oldExe, nil)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	p.Exe = filepath.Join(tmp, "TernaraTunnel.app", "Contents", "MacOS", "claude-tunnel")
+	if err := SyncAutostart(p); err != nil {
+		t.Fatalf("SyncAutostart installed: %v", err)
+	}
+	got, err := os.ReadFile(p.AgentPlist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := AgentPlist(config.ClientAgentLabel, p.Exe, nil)
+	if string(got) != want {
+		t.Fatalf("AgentPlist after SyncAutostart:\n%s\nwant:\n%s", got, want)
+	}
+
+	// Idempotent second call does not rewrite plist.
+	oldTime := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(p.AgentPlist, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAutostart(p); err != nil {
+		t.Fatalf("second SyncAutostart: %v", err)
+	}
+	fi, err := os.Stat(p.AgentPlist)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !fi.ModTime().Equal(oldTime) {
+		t.Fatalf("second SyncAutostart rewrote AgentPlist")
+	}
+
+	// Server machine refused.
+	if err := os.MkdirAll(p.ServerStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := SyncAutostart(p); !errors.Is(err, ErrServerMachine) {
+		t.Fatalf("SyncAutostart on server = %v, want ErrServerMachine", err)
+	}
+}
+
+func TestReapplyPreservesBackup(t *testing.T) {
+	p, tmp := testPaths(t)
+	f := newFake(t)
+	if err := Apply(f, p); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+	proxiesPath := filepath.Join(p.BackupDir, proxiesName)
+	origBackupBytes, err := os.ReadFile(proxiesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	origBackup, err := loadBackup(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate upgraded client path and networksetup already returning our PAC URL.
+	p.Exe = filepath.Join(tmp, "TernaraTunnel.app", "Contents", "MacOS", "claude-tunnel")
+	f.proxies["Wi-Fi"] = "URL: " + config.PACURL + "\nEnabled: Yes\n"
+	callsBefore := len(f.calls)
+
+	if err := Reapply(f, p); err != nil {
+		t.Fatalf("Reapply: %v", err)
+	}
+	// Reapply must have re-run root install script via osascript.
+	ranInstall := false
+	for _, c := range f.calls[callsBefore:] {
+		if len(c) > 0 && c[0] == osascriptBin {
+			ranInstall = true
+			break
+		}
+	}
+	if !ranInstall {
+		t.Fatalf("Reapply did not run root install script: %q", f.calls[callsBefore:])
+	}
+
+	// backup/proxies.json must remain byte-for-byte intact and equal golden backup.
+	afterBackupBytes, err := os.ReadFile(proxiesPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(afterBackupBytes) != string(origBackupBytes) {
+		t.Fatalf("Reapply clobbered backup/proxies.json:\ngot:\n%s\nwant:\n%s", afterBackupBytes, origBackupBytes)
+	}
+	afterBackup, err := loadBackup(p)
+	if err != nil || !reflect.DeepEqual(afterBackup, origBackup) {
+		t.Fatalf("loadBackup after Reapply = %+v (%v), want %+v", afterBackup, err, origBackup)
+	}
+	agent, err := os.ReadFile(p.AgentPlist)
+	if err != nil || string(agent) != AgentPlist(config.ClientAgentLabel, p.Exe, nil) {
+		t.Fatalf("Reapply did not update AgentPlist: %v\n%s", err, agent)
 	}
 }

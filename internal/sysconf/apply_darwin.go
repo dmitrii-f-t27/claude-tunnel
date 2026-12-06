@@ -141,19 +141,33 @@ func runRoot(r Runner, p Paths, name, text string) error {
 	return nil
 }
 
-// Apply makes the client system changes, in this order: back up the
-// auto-proxy state, set Claude Code's HTTPS_PROXY, write the login
-// LaunchAgent (file only), run the root install script once, write
-// installed.json. It refuses on the server machine and does nothing when
-// installed.json exists.
-func Apply(r Runner, p Paths) error {
+// SyncAutostart updates the client LaunchAgent plist to point at p.Exe without
+// administrator privileges when the client is already installed.
+func SyncAutostart(p Paths) error {
 	if err := p.check(); err != nil {
 		return err
 	}
 	if exists(p.ServerStateDir) {
 		return ErrServerMachine
 	}
-	if IsInstalled(p) {
+	if !IsInstalled(p) {
+		return nil
+	}
+	want := AgentPlist(config.ClientAgentLabel, p.Exe, nil)
+	if cur, err := os.ReadFile(p.AgentPlist); err == nil && string(cur) == want {
+		return nil
+	}
+	return writeFile(p.AgentPlist, []byte(want), 0o644)
+}
+
+func apply(r Runner, p Paths, force bool) error {
+	if err := p.check(); err != nil {
+		return err
+	}
+	if exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
+	if !force && IsInstalled(p) {
 		return nil
 	}
 	services, err := backupProxies(r, p)
@@ -174,6 +188,21 @@ func Apply(r Runner, p Paths) error {
 		return err
 	}
 	return writeFile(p.Installed, append(data, '\n'), 0o600)
+}
+
+// Apply makes the client system changes, in this order: back up the
+// auto-proxy state, set Claude Code's HTTPS_PROXY, write the login
+// LaunchAgent (file only), run the root install script once, write
+// installed.json. It refuses on the server machine and does nothing when
+// installed.json exists.
+func Apply(r Runner, p Paths) error {
+	return apply(r, p, false)
+}
+
+// Reapply reinstalls the pf anchor/LaunchDaemon, auto-proxy PAC, Claude Code
+// HTTPS_PROXY, and LaunchAgent without overwriting existing backup/proxies.json.
+func Reapply(r Runner, p Paths) error {
+	return apply(r, p, true)
 }
 
 // Undo reverses Apply: it runs the root uninstall script (only when

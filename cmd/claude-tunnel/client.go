@@ -14,9 +14,11 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
+	"testing"
 	"time"
 
 	"claude-tunnel/internal/appcfg"
@@ -449,6 +451,7 @@ func (c *client) collect(ctx context.Context) checkResult {
 	var d net.Dialer
 	r.V4Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddr)
 	r.V6Blocked = status.DirectBlocked(ctx, d.DialContext, status.DirectAddrV6)
+	r.ProtectionMissing = c.isProtectionMissing() || (c.allowed && (!r.DaemonPlist || (r.TunnelOK && (!r.V4Blocked || !r.V6Blocked))))
 	if r.TunnelOK || !r.V4Blocked || !r.V6Blocked {
 		r.InternetOK = true
 	} else {
@@ -539,19 +542,35 @@ func (c *client) watch(done <-chan struct{}) {
 	}
 }
 
-// applySystem runs sysconf.Apply once at a time. A failure (for example a
-// cancelled admin prompt) shows "Защита не установлена".
-func (c *client) applySystem() {
+// applySystem runs sysconf.Apply (or sysconf.Reapply when force is true) once
+// at a time. A failure (for example a cancelled admin prompt) shows
+// "Защита не установлена".
+func (c *client) applySystem(force bool) {
 	if !c.allowed || !c.applying.TryLock() {
 		return
 	}
 	defer c.applying.Unlock()
-	c.logger.Printf("client: applying system changes")
-	if err := sysconf.Apply(c.runner, c.paths); err != nil {
-		c.logger.Printf("client: apply: %v", err)
+	var err error
+	if force {
+		c.logger.Printf("client: reapplying system changes")
+		err = sysconf.Reapply(c.runner, c.paths)
+	} else {
+		c.logger.Printf("client: applying system changes")
+		err = sysconf.Apply(c.runner, c.paths)
+	}
+	if err != nil {
+		if force {
+			c.logger.Printf("client: reapply: %v", err)
+		} else {
+			c.logger.Printf("client: apply: %v", err)
+		}
 		c.setProtectionMissing(true)
 	} else {
-		c.logger.Printf("client: system changes applied")
+		if force {
+			c.logger.Printf("client: system changes reapplied")
+		} else {
+			c.logger.Printf("client: system changes applied")
+		}
 		c.setProtectionMissing(false)
 		c.syncAppConfigs(c.currentMask())
 	}
@@ -724,6 +743,154 @@ func (c *client) importBridges() {
 	}
 }
 
+func acquireLockWithTakeover(acquire func() (*lock.Lock, error), allowTakeover bool, evict func(force bool), sleep func(time.Duration), timeout time.Duration) (*lock.Lock, bool, error) {
+	lk, err := acquire()
+	if err == nil || !errors.Is(err, lock.ErrBusy) || !allowTakeover {
+		return lk, false, err
+	}
+	if sleep == nil {
+		sleep = time.Sleep
+	}
+	if timeout <= 0 {
+		timeout = 4 * time.Second
+	}
+	const pollStep = 100 * time.Millisecond
+	softLimit := 2500 * time.Millisecond
+	if softLimit > timeout {
+		softLimit = timeout
+	}
+	if evict != nil {
+		evict(false)
+	}
+	var elapsed time.Duration
+	for elapsed < softLimit {
+		sleep(pollStep)
+		elapsed += pollStep
+		lk, err = acquire()
+		if err == nil {
+			return lk, true, nil
+		}
+		if !errors.Is(err, lock.ErrBusy) {
+			return nil, false, err
+		}
+	}
+	if evict != nil {
+		evict(true)
+	}
+	for elapsed < timeout {
+		sleep(pollStep)
+		elapsed += pollStep
+		lk, err = acquire()
+		if err == nil {
+			return lk, true, nil
+		}
+		if !errors.Is(err, lock.ErrBusy) {
+			return nil, false, err
+		}
+	}
+	return nil, false, err
+}
+
+func findOldClientPIDsDarwin(psOut string, selfPID int) []int {
+	var pids []int
+	seen := map[int]struct{}{}
+	for _, rawLine := range strings.Split(psOut, "\n") {
+		line := strings.TrimSpace(rawLine)
+		if line == "" {
+			continue
+		}
+		sep := strings.IndexAny(line, " \t")
+		if sep <= 0 {
+			continue
+		}
+		pid, err := strconv.Atoi(line[:sep])
+		if err != nil || pid <= 1 || pid == selfPID {
+			continue
+		}
+		cmd := strings.TrimSpace(line[sep:])
+		if cmd == "" {
+			continue
+		}
+		cmdLower := strings.ToLower(cmd)
+		if strings.Contains(cmdLower, "claude-tunnel-server") ||
+			strings.Contains(cmdLower, "claude-tunnel-bridge") ||
+			strings.Contains(cmdLower, "ternaratunnel server.app") ||
+			strings.Contains(cmdLower, "claude tunnel server.app") ||
+			strings.Contains(cmdLower, "-mode server") ||
+			strings.Contains(cmdLower, "-mode=server") {
+			continue
+		}
+		matched := false
+		if idx := strings.Index(cmdLower, "/contents/macos/claude-tunnel"); idx >= 0 {
+			end := idx + len("/contents/macos/claude-tunnel")
+			if end == len(cmdLower) || cmdLower[end] == ' ' || cmdLower[end] == '\t' || cmdLower[end] == '"' || cmdLower[end] == '\'' {
+				matched = true
+			}
+		}
+		if !matched {
+			fields := strings.Fields(cmd)
+			if len(fields) > 0 {
+				tok := strings.Trim(fields[0], `"'`)
+				if strings.ToLower(filepath.Base(tok)) == "claude-tunnel" {
+					matched = true
+				}
+			}
+		}
+		if !matched {
+			continue
+		}
+		if _, dup := seen[pid]; !dup {
+			seen[pid] = struct{}{}
+			pids = append(pids, pid)
+		}
+	}
+	return pids
+}
+
+func isClientExeNameWindows(name string) bool {
+	s := strings.TrimSpace(strings.Trim(name, `"`))
+	if s == "" {
+		return false
+	}
+	base := strings.ToLower(filepath.Base(strings.ReplaceAll(s, `\`, `/`)))
+	if strings.HasPrefix(base, "claude-tunnel-server") || strings.HasPrefix(base, "claude-tunnel-bridge") {
+		return false
+	}
+	switch base {
+	case "ternaratunnel.exe", "claude tunnel.exe", "claude-tunnel.exe", "t.exe":
+		return true
+	}
+	if !strings.HasSuffix(base, ".exe") {
+		return false
+	}
+	stem := strings.TrimSuffix(base, ".exe")
+	if strings.HasPrefix(stem, "ternaratunnel-") {
+		return len(stem) > len("ternaratunnel-")
+	}
+	if after, ok := strings.CutPrefix(stem, "t-"); ok && after != "" {
+		if after[0] >= '0' && after[0] <= '9' {
+			return true
+		}
+		return after[0] == 'v' && len(after) > 1 && after[1] >= '0' && after[1] <= '9'
+	}
+	return false
+}
+
+func listenClientPort(addr string, retryOnBusy bool) (net.Listener, error) {
+	ln, err := net.Listen("tcp", addr)
+	if err == nil || !retryOnBusy {
+		return ln, err
+	}
+	for i := 0; i < 20; i++ {
+		time.Sleep(100 * time.Millisecond)
+		ln, err = net.Listen("tcp", addr)
+		if err == nil {
+			return ln, nil
+		}
+	}
+	return nil, err
+}
+
 func runClient(o options, exe string) int {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -742,11 +909,12 @@ func runClient(o options, exe string) int {
 	}
 
 	var (
-		logger *log.Logger
-		lk     *lock.Lock
-		fl, pl net.Listener
-		runner sysconf.Runner
-		paths  sysconf.Paths
+		logger   *log.Logger
+		lk       *lock.Lock
+		tookOver bool
+		fl, pl   net.Listener
+		runner   sysconf.Runner
+		paths    sysconf.Paths
 	)
 	allowed := systemAllowed(o.noSystem, os.Getenv, config.ServerStateDir(home), exe)
 	tun := &tunnel{dir: stateDir}
@@ -769,20 +937,31 @@ func runClient(o options, exe string) int {
 			return err
 		},
 		lock: func() error {
-			l, err := lock.Acquire(stateDir)
+			allowTakeover := !o.uninstall
+			l, taken, err := acquireLockWithTakeover(
+				func() (*lock.Lock, error) { return lock.Acquire(stateDir) },
+				allowTakeover,
+				func(force bool) { evictOldClient(exe, force, logger) },
+				time.Sleep,
+				4*time.Second,
+			)
 			if err != nil {
 				return fmt.Errorf("Claude Tunnel уже запущен: %w", err)
 			}
 			lk = l
+			tookOver = taken
+			if !o.uninstall && !testing.Testing() {
+				cleanupLegacyClientApp(exe, "/Applications", logger)
+			}
 			return nil
 		},
 		listen: func() error {
 			// A busy port means another program; never pick another port.
-			l1, err := net.Listen("tcp", config.ClientProxyAddr)
+			l1, err := listenClientPort(config.ClientProxyAddr, tookOver)
 			if err != nil {
 				return fmt.Errorf("порт %s занят: %w", config.ClientProxyAddr, err)
 			}
-			l2, err := net.Listen("tcp", config.ClientPACAddr)
+			l2, err := listenClientPort(config.ClientPACAddr, tookOver)
 			if err != nil {
 				l1.Close()
 				return fmt.Errorf("порт %s занят: %w", config.ClientPACAddr, err)
@@ -1010,15 +1189,18 @@ func runClient(o options, exe string) int {
 		}
 		c.check()
 	}
-	spec := clientSpec(initialMask, c.toggleApp, reconnect, c.check, c.importBridges, c.copyReport, c.applySystem, undo, quit)
+	spec := clientSpec(initialMask, c.toggleApp, reconnect, c.check, c.importBridges, c.copyReport, func() { c.applySystem(true) }, undo, quit)
 	begin := func(h ui.Handle) {
 		c.h = h
 		if allowed && sysconf.IsInstalled(paths) {
+			if err := sysconf.SyncAutostart(paths); err != nil {
+				logger.Printf("client: sync autostart: %v", err)
+			}
 			c.syncAppConfigs(c.currentMask())
 		}
 		go c.watch(stop)
 		if rules.ClientAutoApply(allowed, sysconf.IsInstalled(paths)) {
-			go c.applySystem()
+			go c.applySystem(false)
 		}
 		go onSignal(quit)
 	}
