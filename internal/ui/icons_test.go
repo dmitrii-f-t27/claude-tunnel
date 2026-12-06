@@ -68,7 +68,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 		Actions: []Action{
 			{Title: "a0"},
 		},
-		Footer: "Ternara lab · v0.13.0",
+		Footer: "Ternara lab · v0.14.0",
 	}, func(string, ...any) {})
 
 	var wg sync.WaitGroup
@@ -105,7 +105,7 @@ func TestHeadlessSetIconConcurrent(t *testing.T) {
 
 func TestStyleFooterItemSmallSafe(t *testing.T) {
 	styleFooterItemSmall("")
-	styleFooterItemSmall("Ternara lab · v0.13.0")
+	styleFooterItemSmall("Ternara lab · v0.14.0")
 }
 
 func TestEncodeICO(t *testing.T) {
@@ -205,15 +205,19 @@ func TestTIconsPNGAndICO(t *testing.T) {
 		if b.Dx() != 32 || b.Dy() != 32 {
 			t.Fatalf("%s PNG size %dx%d, want 32x32", tc.name, b.Dx(), b.Dy())
 		}
-		for _, pt := range [][2]int{{16, 7}, {16, 17}} {
+		// Left wing (6,9), right wing (25,9), center column (16,19) must match exact solid tray T color.
+		for _, pt := range [][2]int{{6, 9}, {25, 9}, {16, 19}} {
 			c := color.NRGBAModel.Convert(img.At(pt[0], pt[1])).(color.NRGBA)
 			if c != tc.color {
-				t.Fatalf("%s center pixel (%d,%d) = %+v, want %+v", tc.name, pt[0], pt[1], c, tc.color)
+				t.Fatalf("%s mark pixel (%d,%d) = %+v, want %+v", tc.name, pt[0], pt[1], c, tc.color)
 			}
 		}
-		corner := color.NRGBAModel.Convert(img.At(0, 0)).(color.NRGBA)
-		if corner.A != 0 {
-			t.Fatalf("%s corner (0,0) = %+v, want transparent", tc.name, corner)
+		// V-gap (16,7) and top-right corner (28,3) must stay transparent (no status dot on tray icon).
+		for _, gap := range [][2]int{{16, 7}, {28, 3}, {0, 0}} {
+			c := color.NRGBAModel.Convert(img.At(gap[0], gap[1])).(color.NRGBA)
+			if c.A != 0 {
+				t.Fatalf("%s transparent point (%d,%d) = %+v, want A=0", tc.name, gap[0], gap[1], c)
+			}
 		}
 		haloPixels := 0
 		for y := 0; y < 32; y++ {

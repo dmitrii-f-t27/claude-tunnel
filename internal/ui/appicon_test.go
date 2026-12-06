@@ -4,12 +4,43 @@ import (
 	"bytes"
 	"encoding/binary"
 	"fmt"
-	"image/color"
 	"image/png"
+	"math"
 	"os"
 	"path/filepath"
 	"testing"
+
+	"claude-tunnel/internal/appicon"
 )
+
+func TestSDConvexPolyAndTernaraMark(t *testing.T) {
+	cw := [][2]float64{{121, 301}, {437, 301}, {562, 426}, {470, 518}, {121, 518}}
+	ccw := make([][2]float64, len(cw))
+	for i := range cw {
+		ccw[i] = cw[len(cw)-1-i]
+	}
+	for _, pt := range [][2]float64{{260, 400}, {626.5, 340}, {121, 301}, {50, 50}} {
+		d1 := appicon.SDConvexPoly(pt[0], pt[1], cw)
+		d2 := appicon.SDConvexPoly(pt[0], pt[1], ccw)
+		if math.Abs(d1-d2) > 1e-9 {
+			t.Fatalf("winding mismatch at %v: cw=%g ccw=%g", pt, d1, d2)
+		}
+	}
+
+	// Unscaled viewBox coordinates (x0=121, y0=301, width=TernaraViewBoxW).
+	for _, inside := range [][2]float64{
+		{260, 400},   // left wing
+		{970, 400},   // right wing
+		{626.5, 780}, // center column
+	} {
+		if sd := appicon.SDTernaraMark(inside[0], inside[1], 121, 301, appicon.TernaraViewBoxW); sd >= 0 {
+			t.Fatalf("expected SDTernaraMark < 0 inside %v, got %g", inside, sd)
+		}
+	}
+	if sd := appicon.SDTernaraMark(626.5, 340, 121, 301, appicon.TernaraViewBoxW); sd <= 0 {
+		t.Fatalf("expected SDTernaraMark > 0 in V-gap (626.5, 340), got %g", sd)
+	}
+}
 
 func TestRenderAppIconImage(t *testing.T) {
 	for _, fullBleed := range []bool{false, true} {
@@ -23,18 +54,46 @@ func TestRenderAppIconImage(t *testing.T) {
 			if c := img.NRGBAAt(0, 0); c.A != 0 {
 				t.Fatalf("size=%d fullBleed=%v: corner (0,0) = %+v, want A=0", size, fullBleed, c)
 			}
-			// Center pixel belongs to the green letter T stem (#28CD41).
-			mid := img.NRGBAAt(size/2, size/2)
-			wantGreen := color.NRGBA{R: 40, G: 205, B: 65, A: 255}
-			if mid != wantGreen {
-				t.Fatalf("size=%d fullBleed=%v: center pixel = %+v, want %+v", size, fullBleed, mid, wantGreen)
+
+			s := float64(size)
+			w := s * (824.0 / 1024.0)
+			if fullBleed {
+				w = s * 0.92
 			}
-			// Dark squircle background pixel (offset horizontally away from stem, inside squircle).
-			bgPtX := size/4 + 1
-			bgPtY := size * 3 / 4
+			x0 := (s - w) * 0.5
+			y0 := x0
+
+			// Dark obsidian squircle background pixel.
+			bgPtX := int(x0 + 0.21*w)
+			bgPtY := int(y0 + 0.79*w)
 			bg := img.NRGBAAt(bgPtX, bgPtY)
-			if bg.A != 255 || bg.R >= 50 || bg.G >= 100 || bg.B >= 80 {
-				t.Fatalf("size=%d fullBleed=%v: bg pixel (%d,%d) = %+v, want opaque dark navy/emerald", size, fullBleed, bgPtX, bgPtY, bg)
+			if bg.A != 255 || bg.R >= 35 || bg.G >= 35 || bg.B >= 40 {
+				t.Fatalf("size=%d fullBleed=%v: bg pixel (%d,%d) = %+v, want dark obsidian", size, fullBleed, bgPtX, bgPtY, bg)
+			}
+
+			// Bright holographic center of the Ternara mark.
+			mid := img.NRGBAAt(size/2, size/2)
+			luma := int(mid.R) + int(mid.G) + int(mid.B)
+			if mid.A != 255 || luma <= 400 || mid.B <= mid.R {
+				t.Fatalf("size=%d fullBleed=%v: center mark pixel = %+v, want bright holographic cyan/blue-lavender peak", size, fullBleed, mid)
+			}
+
+			// Green telemetry dot at (x0 + 0.82*w, y0 + 0.18*w) for size >= 32.
+			if size >= 32 {
+				dotPx, dotPy := int(x0+0.82*w), int(y0+0.18*w)
+				dc := img.NRGBAAt(dotPx, dotPy)
+				if dc.A != 255 || dc.G <= dc.R+40 || dc.G <= dc.B+20 {
+					t.Fatalf("size=%d fullBleed=%v: telemetry dot (%d,%d) = %+v, want bright green #4CD972", size, fullBleed, dotPx, dotPy, dc)
+				}
+			}
+
+			// At size == 16, grid and reticle brackets are disabled so inner corner stays clean obsidian.
+			if size == 16 {
+				cx, cy := int(x0+0.13*w), int(y0+0.13*w)
+				cc := img.NRGBAAt(cx, cy)
+				if cc.A != 255 || cc.R >= 35 || cc.G >= 35 || cc.B >= 40 {
+					t.Fatalf("size=16 fullBleed=%v: inner corner (%d,%d) = %+v, want clean obsidian without brackets", fullBleed, cx, cy, cc)
+				}
 			}
 		}
 	}

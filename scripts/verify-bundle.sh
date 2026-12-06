@@ -108,7 +108,7 @@ check_server() { # <app> <name>
 }
 
 check_client "$BUILD/TernaraTunnel.app" "client"
-check_server "$BUILD/Claude Tunnel Server.app" "server"
+check_server "$BUILD/TernaraTunnel Server.app" "server"
 
 if [ "$zip" = yes ]; then
 	ver="$(plutil -extract CFBundleShortVersionString raw -o - "$BUILD/TernaraTunnel.app/Contents/Info.plist" 2>/dev/null || true)"

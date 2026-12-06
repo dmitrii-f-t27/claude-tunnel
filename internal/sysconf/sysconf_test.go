@@ -809,13 +809,13 @@ const goldenServerAgent = `<?xml version="1.0" encoding="UTF-8"?>
 	<string>local.claude-tunnel.server</string>
 	<key>ProgramArguments</key>
 	<array>
-		<string>/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server</string>
+		<string>/Volumes/Disk/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server</string>
 	</array>
 	<key>KeepAlive</key>
 	<dict>
 		<key>PathState</key>
 		<dict>
-			<key>/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server</key>
+			<key>/Volumes/Disk/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server</key>
 			<true/>
 		</dict>
 	</dict>
@@ -830,7 +830,7 @@ const goldenServerAgent = `<?xml version="1.0" encoding="UTF-8"?>
 `
 
 func TestGoldenServerAgent(t *testing.T) {
-	exe := "/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
+	exe := "/Volumes/Disk/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server"
 	got := KeepAliveAgentPlist("local.claude-tunnel.server", exe)
 	diff(t, "server agent plist", got, goldenServerAgent)
 	if strings.Contains(got, "/bin/sh") || strings.Contains(got, "SuccessfulExit") {

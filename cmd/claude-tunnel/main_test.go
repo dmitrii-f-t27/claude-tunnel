@@ -31,6 +31,7 @@ import (
 
 func TestModeFromExe(t *testing.T) {
 	cases := map[string]string{
+		"/Applications/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server": "server",
 		"/Applications/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server": "server",
 		"/Applications/Claude Tunnel.app/Contents/MacOS/claude-tunnel":               "client",
 		"/x/build/claude-tunnel":       "client",

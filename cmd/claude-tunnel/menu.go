@@ -128,8 +128,8 @@ const (
 	msgForbiddenHost = "Эта программа для другого ноутбука."
 	msgTranslocated  = "Переместите TernaraTunnel в папку «Программы» и откройте снова."
 
-	msgServerPlace   = "Скопируйте «Claude Tunnel Server» в папку «Программы» и откройте оттуда."
-	msgServerRunning = "Сервер Claude Tunnel уже работает. Его значок «CTS» — вверху экрана."
+	msgServerPlace   = "Скопируйте «TernaraTunnel Server» в папку «Программы» и откройте оттуда."
+	msgServerRunning = "Сервер TernaraTunnel уже работает. Его значок «T» — вверху экрана."
 )
 
 // serverPeer is what the client knows about the server node.

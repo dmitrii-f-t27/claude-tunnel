@@ -39,7 +39,7 @@ func printOutput(pid int) []byte {
 	} else {
 		b.WriteString("\tstate = not running\n")
 	}
-	b.WriteString("\n\tprogram = /Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server\n")
+	b.WriteString("\n\tprogram = /Volumes/Disk/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server\n")
 	b.WriteString("\tenvironment = {\n\t\tXPC_SERVICE_NAME => " + testLabel + "\n\t}\n")
 	b.WriteString("\tdomain = gui/501\n")
 	b.WriteString("\truns = 1\n")
@@ -266,7 +266,7 @@ func TestHandOverWritesPlist(t *testing.T) {
 	home := t.TempDir()
 	path := config.AgentPlistPath(home, testLabel)
 	oldExe := "/Volumes/Disk/Old/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
-	exe := "/Volumes/Disk/Apps/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
+	exe := "/Volumes/Disk/Apps/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server"
 	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -318,13 +318,13 @@ func TestServerStartOrder(t *testing.T) {
 		{"serve", rules.StartServe, nil, false, nil,
 			"lock", true, exitOK, "", false, nil},
 		{"serve, busy lock", rules.StartServe, []error{busy}, false, nil,
-			"lock", false, exitFail, "Сервер Claude Tunnel уже запущен: ", false, nil},
+			"lock", false, exitFail, "Сервер TernaraTunnel уже запущен: ", false, nil},
 		{"refuse place", rules.StartRefusePlace, nil, false, nil,
 			"", false, exitTranslocated, msgServerPlace, false, nil},
 		{"hand-over, busy lock", rules.StartHandover, []error{busy}, false, nil,
 			"lock", false, exitOK, msgServerRunning, true, []string{"server: already running; notice shown"}},
 		{"hand-over, another lock error", rules.StartHandover, []error{other}, false, nil,
-			"lock", false, exitFail, "Сервер Claude Tunnel уже запущен: ", false, nil},
+			"lock", false, exitFail, "Сервер TernaraTunnel уже запущен: ", false, nil},
 		{"hand-over done", rules.StartHandover, nil, true, nil,
 			"lock unlock handover", false, exitOK, "", false,
 			[]string{"server: handing over to launchd (" + testLabel + ")", "server: handed over"}},
@@ -432,7 +432,7 @@ func TestReadOnlyVolume(t *testing.T) {
 }
 
 func TestExternalVolume(t *testing.T) {
-	const tgt = "/Volumes/Disk/Claude Tunnel Server.app/Contents/MacOS/claude-tunnel-server"
+	const tgt = "/Volumes/Disk/TernaraTunnel Server.app/Contents/MacOS/claude-tunnel-server"
 	boom := errors.New("stat failed")
 	cases := []struct {
 		name string

@@ -2,7 +2,7 @@
 # Build TernaraTunnel and assemble, in build/:
 #   claude-tunnel                    universal binary (bare; -print-host-id, dev runs)
 #   TernaraTunnel.app                client, universal (arm64 + x86_64), macOS 13+
-#   Claude Tunnel Server.app         server, arm64
+#   TernaraTunnel Server.app         server, arm64
 #   СЕРВЕР.txt                       server notes (copy of packaging/SERVER-ru.txt)
 #   dist/TernaraTunnel/              client app + КАК УСТАНОВИТЬ.txt + Лицензии/
 #   TernaraTunnel-<version>-macOS.zip  the dist folder, for delivery
@@ -21,9 +21,9 @@ SEED="$BUILD/seed"
 ARM="$BUILD/claude-tunnel-arm64"
 AMD="$BUILD/claude-tunnel-amd64"
 UNI="$BUILD/claude-tunnel"
-VERSION="${VERSION:-0.13.0}"
+VERSION="${VERSION:-0.14.0}"
 CLIENT="$BUILD/TernaraTunnel.app"
-SERVER="$BUILD/Claude Tunnel Server.app"
+SERVER="$BUILD/TernaraTunnel Server.app"
 DIST="$BUILD/dist/TernaraTunnel"
 ZIP="$BUILD/TernaraTunnel-$VERSION-macOS.zip"
 NO_SEED="${NO_SEED:-}"
@@ -132,7 +132,7 @@ for app in "$CLIENT" "$SERVER"; do
 done
 
 echo "==> dist"
-rm -rf "$BUILD/dist" "$ZIP" "$BUILD/Claude Tunnel.app" "$BUILD/Claude-Tunnel.zip"
+rm -rf "$BUILD/dist" "$ZIP" "$BUILD/Claude Tunnel.app" "$BUILD/Claude Tunnel Server.app" "$BUILD/Claude-Tunnel.zip"
 mkdir -p "$DIST/Лицензии"
 ditto "$CLIENT" "$DIST/TernaraTunnel.app"
 cp "$ROOT/packaging/INSTALL-ru.txt" "$DIST/КАК УСТАНОВИТЬ.txt"

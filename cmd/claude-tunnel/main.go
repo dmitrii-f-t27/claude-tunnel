@@ -43,7 +43,7 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version                = "0.13.0"
+	version                = "0.14.0"
 	buildDate              = "dev"
 	embeddedServerAddr     = ""
 	embeddedBridges        = ""
@@ -888,7 +888,7 @@ func (s serverStart) run() (serve bool, code int, msg string, notice bool) {
 			s.logf("server: already running; notice shown")
 			return false, exitOK, msgServerRunning, true
 		}
-		return false, exitFail, "Сервер Claude Tunnel уже запущен: " + err.Error(), false
+		return false, exitFail, "Сервер TernaraTunnel уже запущен: " + err.Error(), false
 	}
 	if s.plan != rules.StartHandover {
 		return true, exitOK, "", false
@@ -910,7 +910,7 @@ func (s serverStart) run() (serve bool, code int, msg string, notice bool) {
 			s.logf("server: already running after the hand-over; exiting")
 			return false, exitOK, "", false
 		}
-		return false, exitFail, "Сервер Claude Tunnel уже запущен: " + err.Error(), false
+		return false, exitFail, "Сервер TernaraTunnel уже запущен: " + err.Error(), false
 	}
 	return true, exitOK, "", false
 }

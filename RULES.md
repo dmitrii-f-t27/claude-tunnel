@@ -55,12 +55,12 @@
 - **Порядок создания подменю в `fyne.io/systray`**: `p.AddSubMenuItem(...)` **обязательно** вызывать **до** `p.AddSeparator()` (`systray_darwin.m`: `AddSeparator` обращается к `parentItem.submenu`, который остаётся `nil` до добавления первого дочернего пункта). Предвыделенные слоты прячутся через `Hide()` и обновляются только при изменении текста/состояния.
 - **Текстовый ввод (`ui.Prompt`)**: вызывать чистый `/usr/bin/osascript -e 'text returned of (display dialog ...)'` без `System Events` (чтобы не требовать прав Accessibility) и безопасно экранировать `\`, `"`, `\r`, `\n`.
 - **Мелкий футер меню (`internal/ui/footer_darwin.go`)**: стилизация `11pt` (`[NSFont smallSystemFontSize]`) делается через KVC `[delegate valueForKey:@"menu"]` в `@try/@catch` и `dispatch_async(dispatch_get_main_queue(), ...)` (никогда не `dispatch_sync`, чтобы не блокироваться без `CFRunLoop` в `go test`).
-- Иконки трея генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG, `@2x` для `16×16 pt`) без новых внешних зависимостей и без cgo.
-- Иконки приложений (зелёная `T` в тёмном сквиркле `#0F172A`→`#0D281E`) рендерятся аналитически (`internal/ui/appicon.go`, `cmd/gen-app-icon`) без бинарных ассетов в git: `scripts/build.sh` создаёт `AppIcon.icns` через `iconutil` и укладывает его в оба `.app` (`TernaraTunnel.app`, `Claude Tunnel Server.app`) до `codesign`; `scripts/build-windows.sh` временно генерирует `rsrc_windows_amd64.syso` (`.rsrc` COFF для `TernaraTunnel-<version>.exe` с `256` PNG + `48/32/16` DIB и удаляет `.syso` сразу после линковки; `*.syso` в `.gitignore`). `verify-bundle.sh`, `make-dmg.sh` и `build-windows.sh` проверяют наличие иконок (`CFBundleIconFile=AppIcon`, `AppIcon.icns`, непустую секцию `.rsrc` и `DataDirectory[2]`).
+- Иконки трея (клиент и сервер) генерируются в чистом Go (`internal/ui/icons.go`, 32×32 PNG / `.ico`, `@2x` для `16×16 pt`) как чистый 3-составной знак Ternara «T» без телеметрической точки (`#35D475` / `#F5B841` с микро-ореолом / `#7D8797`) поверх `internal/appicon.SDTernaraMark`, без новых внешних зависимостей и без cgo.
+- Иконки приложений («Artefakt Night»: 3-составной голографический знак Ternara «T» в обсидиановом сквиркле `#0D1015`→`#08090C` с координатной сеткой, угловыми скобками при `size >= 48`, телеметрической точкой `#4CD972` и платиновой окантовкой) рендерятся аналитически (`internal/appicon/appicon.go`, `internal/ui/appicon.go`, `cmd/gen-app-icon`) без бинарных ассетов в git: `scripts/build.sh` создаёт `AppIcon.icns` через `iconutil` и укладывает его в оба `.app` (`TernaraTunnel.app`, `TernaraTunnel Server.app`) до `codesign`; `scripts/build-windows.sh` временно генерирует `rsrc_windows_amd64.syso` (`.rsrc` COFF для `TernaraTunnel-<version>.exe` с `256` PNG + `48/32/16` DIB и удаляет `.syso` сразу после линковки; `*.syso` в `.gitignore`). `verify-bundle.sh`, `make-dmg.sh` и `build-windows.sh` проверяют наличие иконок (`CFBundleIconFile=AppIcon`, `AppIcon.icns`, непустую секцию `.rsrc` и `DataDirectory[2]`).
 - **Никогда не запускай `xattr -cr` и `codesign` на SMB-шаре**: расширенные атрибуты (`com.apple.provenance`, AppleDouble, `FinderInfo`) на SMB приводят к сбою `codesign` (`resource fork, Finder information, or similar detritus not allowed`). Сборку и подпись `.app`/`.dmg` выполняй на **локальном APFS** (например, во временной папке на локальном диске через `ditto --norsrc`).
 
 ### Нативный Windows 10/11 x64 клиент (`CGO_ENABLED=0`, `TernaraTunnel-<version>.exe`)
-- Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): для клиента — 3-цветная буква `T` (зелёная `#28CD41`, жёлтая `#FFC400` с микро-ореолом, серая `#8E8E93`), для сервера — галочка. `SetTitle` на Windows не перезаписывает tooltip, статусы задаются через `SetTooltip("T — ...")`, заголовки диалогов `MessageBoxW` — `"T"`.
+- Иконки трея на Windows генерируются в `internal/ui/icons.go` как 32×32 uncompressed 32-bpp BGRA DIB `.ico` с 1-bpp AND-маской (`encodeICO`): 3-составной знак `T` (зелёный `#35D475`, жёлтый `#F5B841` с микро-ореолом, серый `#7D8797`). `SetTitle` на Windows не перезаписывает tooltip, статусы задаются через `SetTooltip("T — ...")`, заголовки диалогов `MessageBoxW` — `"T"`.
 - Системная настройка (`internal/sysconf/apply_windows.go`, `internal/status/pac_windows.go`): PAC (`HKCU\...\Internet Settings\AutoConfigURL`) обновляется с вызовом WinINet `InternetSetOptionW` (`39`/`37`), автозапуск пишется в `HKCU\...\Run`, а правила Защитника Windows (`Claude Tunnel Block Direct IPv4` / `IPv6` на `160.79.104.0/23` и `2607:6bc0::/48`) ставятся/снимаются единым UAC-запросом через `ShellExecuteExW` (`runas`, `cmd.exe /d /c ...`, скрытое окно); проверка `FirewallRulesExist` выполняется через `netsh advfirewall firewall show rule` без прав администратора.
 - Идентификация локальных процессов (`internal/procid/procid_windows.go`): чтение IPv4/IPv6-таблиц через `GetExtendedTcpTable` и пути `.exe` через `QueryFullProcessImageNameW` (для `node.exe`/`bun.exe` — командная строка через `NtQueryInformationProcess` `ProcessCommandLineInformation = 60` с проверкой границ буфера), учёт путей с пробелами без кавычек и распознавание `TernaraTunnel.exe` / `TernaraTunnel-<version>.exe` / `T.exe` / `T-<version>.exe` / `Claude Tunnel.exe` как `CL_PROC_SELF`.
 - Буфер обмена (`pbcopy`/`pbpaste` в `cmd/claude-tunnel/platform_windows.go`): UTF-16 `CF_UNICODETEXT` с `CRLF` через `RtlMoveMemory` (чтение через `IsClipboardFormatAvailable`/`GetClipboardData`/`GlobalSize` до 1 MiB + `defer GlobalUnlock`, без `GlobalFree`; запись без `clip.exe`, чтобы не портить кириллицу в отчётах).
@@ -96,11 +96,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.13.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.14.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.13.0.dmg
-NO_SEED=1 VERSION=0.13.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.0.dmg
+NO_SEED=1 VERSION=0.14.0 bash scripts/build-windows.sh
 ```
 
 ---
@@ -108,6 +108,6 @@ NO_SEED=1 VERSION=0.13.0 bash scripts/build-windows.sh
 ## 4. Irreversible Gates (`needs you`)
 
 Следующие действия требуют явного подтверждения владельца перед выполнением:
-- Переустановка или перезапуск `Claude Tunnel Server.app` / `launchd`-задачи на домашнем Mac-сервере.
+- Переустановка или перезапуск `TernaraTunnel Server.app` / `launchd`-задачи на домашнем Mac-сервере.
 - Боевой публичный экспорт (`SCRUB_PRIVATE_PATTERNS=... bash scripts/export-public.sh <dir>`), `git push`, создание тегов и GitHub-релизов.
 - Отправка собранных артефактов (`.app`, `.zip`, `.dmg`) во внешние каналы доставки.

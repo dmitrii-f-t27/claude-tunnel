@@ -89,10 +89,10 @@ func checkGrayIconICO() []byte {
 }
 
 var (
-	tGreenColor  = color.NRGBA{R: 40, G: 205, B: 65, A: 255}
-	tYellowColor = color.NRGBA{R: 255, G: 196, B: 0, A: 255}
+	tGreenColor  = color.NRGBA{R: 0x35, G: 0xD4, B: 0x75, A: 0xFF}
+	tYellowColor = color.NRGBA{R: 0xF5, G: 0xB8, B: 0x41, A: 0xFF}
 	tYellowHalo  = color.NRGBA{R: 20, G: 20, B: 25, A: 85}
-	tGrayColor   = color.NRGBA{R: 142, G: 142, B: 147, A: 255}
+	tGrayColor   = color.NRGBA{R: 0x7D, G: 0x87, B: 0x97, A: 0xFF}
 )
 
 func tGreenIconPNG() []byte {
@@ -158,7 +158,13 @@ func sdRoundRect(px, py, x0, y0, x1, y1, r float64) float64 {
 }
 
 func renderTImage(fg, halo color.NRGBA) *image.NRGBA {
-	const aaWidth = 1.1
+	const (
+		aaWidth = 1.1
+		markW   = 28.0
+		markH   = markW * (appicon.TernaraViewBoxH / appicon.TernaraViewBoxW)
+		x0      = (float64(checkIconSize) - markW) * 0.5
+		y0      = (float64(checkIconSize) - markH) * 0.5
+	)
 	img := image.NewNRGBA(image.Rect(0, 0, checkIconSize, checkIconSize))
 	fgMaxA := float64(fg.A) / 255.0
 	haloMaxA := float64(halo.A) / 255.0
@@ -167,9 +173,7 @@ func renderTImage(fg, halo color.NRGBA) *image.NRGBA {
 		py := float64(y) + 0.5
 		for x := 0; x < checkIconSize; x++ {
 			px := float64(x) + 0.5
-			sdBar := sdRoundRect(px, py, 5.5, 5.0, 26.5, 10.0, 1.2)
-			sdStem := sdRoundRect(px, py, 13.3, 7.5, 18.7, 27.0, 1.2)
-			sd := math.Min(sdBar, sdStem)
+			sd := appicon.SDTernaraMark(px, py, x0, y0, markW)
 
 			fgA := smoothCoverage(sd, aaWidth) * fgMaxA
 			var haloA float64

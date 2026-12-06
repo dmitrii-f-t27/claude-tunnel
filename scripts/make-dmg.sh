@@ -1,7 +1,7 @@
 #!/bin/bash
 # Make the TernaraTunnel disk image from an unseeded build, and check it.
 #   make-dmg.sh                  make build/TernaraTunnel-<version>.dmg from build/TernaraTunnel.app,
-#                                build/Claude Tunnel Server.app, packaging/DMG-ru.txt and
+#                                build/TernaraTunnel Server.app, packaging/DMG-ru.txt and
 #                                build/dist/TernaraTunnel/Лицензии, then check the image
 #                                (run after NO_SEED=1 bash scripts/build.sh)
 #   make-dmg.sh --verify <dmg>   check an existing image only
@@ -19,7 +19,7 @@ export LC_ALL=C
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 BUILD="$ROOT/build"
 CLIENT="$BUILD/TernaraTunnel.app"
-SERVER="$BUILD/Claude Tunnel Server.app"
+SERVER="$BUILD/TernaraTunnel Server.app"
 NOTE="$ROOT/packaging/DMG-ru.txt"
 LICENSES="$BUILD/dist/TernaraTunnel/Лицензии"
 VOLNAME="TernaraTunnel"
@@ -140,7 +140,7 @@ verify() {
 	*) bad "image: not mounted read-only" ;;
 	esac
 	check_app "$MNT/TernaraTunnel.app" "image client" "$want"
-	check_app "$MNT/Claude Tunnel Server.app" "image server" "$want"
+	check_app "$MNT/TernaraTunnel Server.app" "image server" "$want"
 	check_forbidden "$MNT" "image"
 	if [ -L "$MNT/Applications" ] && [ "$(readlink "$MNT/Applications")" = /Applications ]; then
 		ok "image: Applications -> /Applications"
@@ -188,7 +188,7 @@ make_image() {
 	DMG="$BUILD/TernaraTunnel-$sv.dmg"
 	STAGE="$(mktemp -d "$BUILD/dmg-stage.XXXXXX")"
 	ditto "$CLIENT" "$STAGE/TernaraTunnel.app"
-	ditto "$SERVER" "$STAGE/Claude Tunnel Server.app"
+	ditto "$SERVER" "$STAGE/TernaraTunnel Server.app"
 	ln -s /Applications "$STAGE/Applications"
 	cp "$NOTE" "$STAGE/КАК УСТАНОВИТЬ.txt"
 	ditto "$LICENSES" "$STAGE/Лицензии"

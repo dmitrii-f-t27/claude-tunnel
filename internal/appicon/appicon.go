@@ -1,6 +1,6 @@
-// Package appicon renders the Claude Tunnel / Ternara app icon using pure
-// analytical SDF math and packs macOS .iconset PNGs and Windows x64 COFF .syso
-// resource objects without cgo or external dependencies.
+// Package appicon renders the TernaraTunnel app icon ("Artefakt Night") using
+// pure analytical SDF math and packs macOS .iconset PNGs and Windows x64 COFF
+// .syso resource objects without cgo or external dependencies.
 package appicon
 
 import (
@@ -14,6 +14,84 @@ import (
 	"os"
 	"path/filepath"
 )
+
+const (
+	// TernaraViewBoxW and TernaraViewBoxH are the dimensions of the official
+	// 3-part Ternara mark viewBox="121 301 1011 730".
+	TernaraViewBoxW = 1011.0
+	TernaraViewBoxH = 730.0
+)
+
+var (
+	ternaraLeftWing = [][2]float64{
+		{121, 301}, {437, 301}, {562, 426}, {470, 518}, {121, 518},
+	}
+	ternaraRightWing = [][2]float64{
+		{816, 301}, {1132, 301}, {1132, 518}, {783, 518}, {691, 426},
+	}
+	ternaraCenterCol = [][2]float64{
+		{626.5, 441}, {739, 553}, {739, 1031}, {514, 1031}, {514, 553},
+	}
+)
+
+// SDConvexPoly returns the signed distance from (px, py) to a convex polygon
+// verts (negative inside, positive outside), invariant to CW or CCW winding.
+func SDConvexPoly(px, py float64, verts [][2]float64) float64 {
+	n := len(verts)
+	if n < 3 {
+		return math.Inf(1)
+	}
+	minD2 := math.Inf(1)
+	hasPos := false
+	hasNeg := false
+	for i := 0; i < n; i++ {
+		a := verts[i]
+		b := verts[(i+1)%n]
+		ex, ey := b[0]-a[0], b[1]-a[1]
+		wx, wy := px-a[0], py-a[1]
+		elen2 := ex*ex + ey*ey
+		t := 0.0
+		if elen2 > 0 {
+			t = (wx*ex + wy*ey) / elen2
+			if t < 0 {
+				t = 0
+			} else if t > 1 {
+				t = 1
+			}
+		}
+		dx := wx - ex*t
+		dy := wy - ey*t
+		if d2 := dx*dx + dy*dy; d2 < minD2 {
+			minD2 = d2
+		}
+		cross := ex*wy - ey*wx
+		if cross > 0 {
+			hasPos = true
+		} else if cross < 0 {
+			hasNeg = true
+		}
+	}
+	dist := math.Sqrt(minD2)
+	if hasPos && hasNeg {
+		return dist
+	}
+	return -dist
+}
+
+// SDTernaraMark returns the signed distance from (px, py) to the official
+// 3-part Ternara "T" mark positioned with top-left (x0, y0) and width width.
+func SDTernaraMark(px, py, x0, y0, width float64) float64 {
+	if width <= 0 {
+		return math.Inf(1)
+	}
+	scale := width / TernaraViewBoxW
+	vx := 121.0 + (px-x0)/scale
+	vy := 301.0 + (py-y0)/scale
+	sdLeft := SDConvexPoly(vx, vy, ternaraLeftWing)
+	sdRight := SDConvexPoly(vx, vy, ternaraRightWing)
+	sdCenter := SDConvexPoly(vx, vy, ternaraCenterCol)
+	return math.Min(sdLeft, math.Min(sdRight, sdCenter)) * scale
+}
 
 // SmoothCoverage returns smoothstep anti-aliased edge coverage for signed distance sd.
 func SmoothCoverage(sd, aaWidth float64) float64 {
@@ -94,11 +172,42 @@ func EncodeICODIB(img *image.NRGBA) []byte {
 	return buf.Bytes()
 }
 
-// RenderAppIconImage analytically renders the Claude Tunnel / Ternara app icon
-// at size×size pixels. When fullBleed is false (macOS .iconset), it uses the
-// Apple HIG 824/1024 squircle proportion with a soft bottom drop shadow; when
-// fullBleed is true (Windows .ico/.rsrc), it fills 92% of the canvas (4%
-// margin per side) so 16×16 and 32×32 Explorer icons stay bold and legible.
+type rgbStop struct {
+	pos     float64
+	r, g, b float64
+}
+
+var holoMarkStops = [6]rgbStop{
+	{0.00, 0xE8, 0xEF, 0xF8},
+	{0.20, 0x70, 0xDB, 0xE8},
+	{0.40, 0x7F, 0xAF, 0xF2},
+	{0.60, 0xB7, 0xA7, 0xEB},
+	{0.80, 0xE3, 0xD5, 0xBA},
+	{1.00, 0x91, 0xDD, 0xD8},
+}
+
+func sampleHoloGradient(u float64) (float64, float64, float64) {
+	if u <= holoMarkStops[0].pos {
+		s := holoMarkStops[0]
+		return s.r, s.g, s.b
+	}
+	for i := 1; i < len(holoMarkStops); i++ {
+		if u <= holoMarkStops[i].pos {
+			a := holoMarkStops[i-1]
+			b := holoMarkStops[i]
+			t := (u - a.pos) / (b.pos - a.pos)
+			return a.r + (b.r-a.r)*t, a.g + (b.g-a.g)*t, a.b + (b.b-a.b)*t
+		}
+	}
+	s := holoMarkStops[len(holoMarkStops)-1]
+	return s.r, s.g, s.b
+}
+
+// RenderAppIconImage analytically renders the TernaraTunnel "Artefakt Night"
+// app icon at size×size pixels. When fullBleed is false (macOS .iconset), it
+// uses the Apple HIG 824/1024 squircle proportion with a soft bottom drop
+// shadow; when fullBleed is true (Windows .ico/.rsrc), it fills 92% of the
+// canvas so 16×16 and 32×32 Explorer icons stay bold and legible.
 func RenderAppIconImage(size int, fullBleed bool) *image.NRGBA {
 	if size <= 0 {
 		return image.NewNRGBA(image.Rectangle{})
@@ -117,25 +226,42 @@ func RenderAppIconImage(size int, fullBleed bool) *image.NRGBA {
 	cx, cy := s*0.5, s*0.5
 
 	const aa = 1.2
-	borderW := math.Max(1.0, w*0.013)
+	borderW := math.Max(1.0, w*0.012)
 
-	// Letter T geometry centered inside the squircle.
-	barHalfW := 0.285 * w
-	barH := 0.145 * w
-	barY0 := cy - 0.285*w
-	barY1 := barY0 + barH
-	stemHalfW := 0.0825 * w
-	stemY0 := barY0 + 0.07*w
-	stemY1 := cy + 0.295*w
-	tr := math.Max(0.8, 0.036*w)
+	// Coordinate grid steps.
+	var gridDiv float64
+	if size >= 64 {
+		gridDiv = 8.0
+	} else if size >= 32 {
+		gridDiv = 4.0
+	}
+	gridHalfW := math.Max(0.45, w*0.0014)
 
-	// Top-left #0F172A -> bottom-right #0D281E gradient + radial emerald glow + #28CD41 T.
+	// Corner reticle brackets (only at size >= 48).
+	showBrackets := size >= 48
+	inset := 0.115 * w
+	arm := 0.072 * w
+	thick := math.Max(1.0, w*0.0065)
+	bx0, by0 := x0+inset, y0+inset
+	bx1, by1 := x1-inset, y1-inset
+
+	// Center 3-part Ternara mark bounds.
+	markW := 0.62 * w
+	markH := markW * (TernaraViewBoxH / TernaraViewBoxW)
+	markX0 := cx - markW*0.5
+	markY0 := cy - markH*0.5
+
+	// Green telemetry dot.
+	dotX := x0 + 0.82*w
+	dotY := y0 + 0.18*w
+	dotR := math.Max(1.2, 0.025*w)
+	dotGlowR := 2.4 * dotR
+
+	// Artefakt Night palette: obsidian #0D1015 -> #08090C, telemetry dot #4CD972.
 	const (
-		bg0R, bg0G, bg0B    = 15.0, 23.0, 42.0
-		bg1R, bg1G, bg1B    = 13.0, 40.0, 30.0
-		glowR, glowG, glowB = 22.0, 92.0, 58.0
-		rimA                = 28.0 / 255.0
-		fgR, fgG, fgB       = 40.0, 205.0, 65.0
+		bg0R, bg0G, bg0B    = 13.0, 16.0, 21.0
+		bg1R, bg1G, bg1B    = 8.0, 9.0, 12.0
+		dotRCol, dotGCol, dotBCol = 76.0, 217.0, 114.0
 	)
 
 	shadowDY := s * 0.015
@@ -178,30 +304,80 @@ func RenderAppIconImage(size int, fullBleed bool) *image.NRGBA {
 				sg := bg0G + (bg1G-bg0G)*t
 				sb := bg0B + (bg1B-bg0B)*t
 
-				gd := math.Hypot(px-cx, py-cy) / (w * 0.56)
-				if gd < 1 {
-					glow := (1.0 - gd*gd) * 0.36
-					sr += (glowR - sr) * glow
-					sg += (glowG - sg) * glow
-					sb += (glowB - sb) * glow
+				// Subtle coordinate grid rgba(255,255,255,0.065).
+				if gridDiv > 0 {
+					gridSD := math.Inf(1)
+					nLines := int(gridDiv)
+					for i := 1; i < nLines; i++ {
+						frac := float64(i) / gridDiv
+						gx := x0 + w*frac
+						gy := y0 + w*frac
+						dLine := math.Min(math.Abs(px-gx)-gridHalfW, math.Abs(py-gy)-gridHalfW)
+						if dLine < gridSD {
+							gridSD = dLine
+						}
+					}
+					if gCov := SmoothCoverage(gridSD, aa) * 0.065; gCov > 0 {
+						sr += (255.0 - sr) * gCov
+						sg += (255.0 - sg) * gCov
+						sb += (255.0 - sb) * gCov
+					}
 				}
 
-				// Thin inner specular edge highlight rgba(255,255,255,28).
-				rim := rimA * (1.0 - SmoothCoverage(sdSq+borderW, aa))
-				if rim > 0 {
+				// Corner reticle brackets rgba(255,255,255,0.34).
+				if showBrackets {
+					sdBrk := math.Min(
+						math.Min(
+							math.Min(SDRoundRect(px, py, bx0, by0, bx0+arm, by0+thick, 0), SDRoundRect(px, py, bx0, by0, bx0+thick, by0+arm, 0)),
+							math.Min(SDRoundRect(px, py, bx1-arm, by0, bx1, by0+thick, 0), SDRoundRect(px, py, bx1-thick, by0, bx1, by0+arm, 0)),
+						),
+						math.Min(
+							math.Min(SDRoundRect(px, py, bx0, by1-thick, bx0+arm, by1, 0), SDRoundRect(px, py, bx0, by1-arm, bx0+thick, by1, 0)),
+							math.Min(SDRoundRect(px, py, bx1-arm, by1-thick, bx1, by1, 0), SDRoundRect(px, py, bx1-thick, by1-arm, bx1, by1, 0)),
+						),
+					)
+					if bCov := SmoothCoverage(sdBrk, aa) * 0.34; bCov > 0 {
+						sr += (255.0 - sr) * bCov
+						sg += (255.0 - sg) * bCov
+						sb += (255.0 - sb) * bCov
+					}
+				}
+
+				// Holographic 3-part Ternara mark.
+				sdMark := SDTernaraMark(px, py, markX0, markY0, markW)
+				if mCov := SmoothCoverage(sdMark, aa); mCov > 0 {
+					u := 0.65*((px-markX0)/markW) + 0.35*((py-markY0)/markH)
+					if u < 0 {
+						u = 0
+					} else if u > 1 {
+						u = 1
+					}
+					mr, mg, mb := sampleHoloGradient(u)
+					sr += (mr - sr) * mCov
+					sg += (mg - sg) * mCov
+					sb += (mb - sb) * mCov
+				}
+
+				// Green telemetry dot + local radial glow.
+				dotDist := math.Hypot(px-dotX, py-dotY)
+				if dotDist < dotGlowR {
+					norm := 1.0 - dotDist/dotGlowR
+					glowCov := 0.22 * norm * norm
+					sr += (dotRCol - sr) * glowCov
+					sg += (dotGCol - sg) * glowCov
+					sb += (dotBCol - sb) * glowCov
+				}
+				if dCov := SmoothCoverage(dotDist-dotR, aa); dCov > 0 {
+					sr += (dotRCol - sr) * dCov
+					sg += (dotGCol - sg) * dCov
+					sb += (dotBCol - sb) * dCov
+				}
+
+				// Thin platinum squircle border rgba(255,255,255,0.22).
+				if rim := 0.22 * (1.0 - SmoothCoverage(sdSq+borderW, aa)); rim > 0 {
 					sr += (255.0 - sr) * rim
 					sg += (255.0 - sg) * rim
 					sb += (255.0 - sb) * rim
-				}
-
-				// Green rounded letter T centered inside the squircle.
-				sdBar := SDRoundRect(px, py, cx-barHalfW, barY0, cx+barHalfW, barY1, tr)
-				sdStem := SDRoundRect(px, py, cx-stemHalfW, stemY0, cx+stemHalfW, stemY1, tr)
-				tCov := SmoothCoverage(math.Min(sdBar, sdStem), aa)
-				if tCov > 0 {
-					sr += (fgR - sr) * tCov
-					sg += (fgG - sg) * tCov
-					sb += (fgB - sb) * tCov
 				}
 
 				// Composite squircle over base drop shadow (source-over).
