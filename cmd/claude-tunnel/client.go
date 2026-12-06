@@ -353,6 +353,23 @@ func (c *client) syncAppConfigsLocked(mask uint32) {
 			c.logger.Printf("client: sync gemini config: %v", err)
 		}
 	}
+	if c.paths.AntigravitySettings != "" {
+		if mask&rules.AppAntigravity != 0 {
+			if err = appcfg.ApplyAntigravity(c.paths.AntigravitySettings, config.ClientProxyURL, c.paths.BackupDir); err != nil && c.logger != nil {
+				c.logger.Printf("client: sync antigravity config: %v", err)
+			}
+			if err = sysconf.ApplyEnvProxy(config.ClientProxyURL, c.paths.BackupDir); err != nil && c.logger != nil {
+				c.logger.Printf("client: sync antigravity env proxy: %v", err)
+			}
+		} else {
+			if err = appcfg.RestoreAntigravity(c.paths.AntigravitySettings, c.paths.BackupDir); err != nil && c.logger != nil {
+				c.logger.Printf("client: sync antigravity config: %v", err)
+			}
+			if err = sysconf.RestoreEnvProxy(c.paths.BackupDir); err != nil && c.logger != nil {
+				c.logger.Printf("client: sync antigravity env proxy: %v", err)
+			}
+		}
+	}
 }
 
 func (c *client) setProtectionMissing(v bool) {

@@ -47,10 +47,11 @@ func NewRealRunner() (Runner, error) {
 // Paths holds every path the system changes touch, so tests can point all
 // of them into a temp dir.
 type Paths struct {
-	Settings       string // ~/.claude/settings.json
-	CodexConfig    string // ~/.codex/config.toml (optional)
-	GeminiEnv      string // ~/.gemini/.env (optional)
-	StateDir       string // client state dir; also holds the root scripts while they run
+	Settings            string // ~/.claude/settings.json
+	CodexConfig         string // ~/.codex/config.toml (optional)
+	GeminiEnv           string // ~/.gemini/.env (optional)
+	AntigravitySettings string // Antigravity User/settings.json (optional)
+	StateDir            string // client state dir; also holds the root scripts while they run
 	BackupDir      string // StateDir/backup
 	Installed      string // StateDir/installed.json
 	AgentPlist     string // ~/Library/LaunchAgents/<client label>.plist (macOS)

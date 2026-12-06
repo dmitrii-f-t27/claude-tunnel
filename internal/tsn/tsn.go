@@ -36,6 +36,10 @@ func Open(hostname, dir string, logf func(format string, args ...any)) *Node {
 	// The owner forbids auth keys; tsnet reads both names.
 	os.Unsetenv("TS_AUTHKEY")
 	os.Unsetenv("TS_AUTH_KEY")
+	// Clear proxy env vars so tsnet connects to Tailscale control/DERP directly without looping through our own local proxy.
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		os.Unsetenv(k)
+	}
 	return &Node{srv: &tsnet.Server{
 		Hostname: hostname,
 		Dir:      dir,

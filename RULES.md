@@ -96,11 +96,11 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh
 Опциональная последовательная сборка и проверка `.app`/`.zip`/`.dmg` (на локальном APFS, например через копию во временный каталог без ресурсных вилок):
 
 ```bash
-NO_SEED=1 VERSION=0.12.0 bash scripts/build.sh
+NO_SEED=1 VERSION=0.13.0 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.12.0.dmg
-NO_SEED=1 VERSION=0.12.0 bash scripts/build-windows.sh
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.13.0.dmg
+NO_SEED=1 VERSION=0.13.0 bash scripts/build-windows.sh
 ```
 
 ---

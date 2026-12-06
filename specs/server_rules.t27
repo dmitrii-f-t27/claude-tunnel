@@ -38,9 +38,9 @@ pub const SV_TITLE_OK : u32 = 1;
 pub const SV_TITLE_OFF : u32 = 2;
 
 ; --- Menu icon and proxy activity grace period ------------------------------------------------------------------------
-pub const SV_ICON_NONE : u32 = 0;
-pub const SV_ICON_IDLE : u32 = 1;
-pub const SV_ICON_ACTIVE : u32 = 2;
+pub const SV_ICON_GRAY : u32 = 0;
+pub const SV_ICON_YELLOW : u32 = 1;
+pub const SV_ICON_GREEN : u32 = 2;
 pub const SV_ACTIVE_GRACE_SEC : u32 = 75;
 
 ; --- Start plans: serve in this process, hand over to launchd, refuse a bad place ----------------------------------
@@ -100,11 +100,12 @@ pub fn sv_proxy_active(open_conns: u32, has_activity: bool, since_last_sec: u32)
     return false;
 }
 
-; The menu bar icon: none unless the server is on and the tailnet runs; else active or idle.
-pub fn sv_icon(mode: u32, ts: u32, active: bool) -> u32 {
-    if (sv_title(mode, ts) != SV_TITLE_OK) { return SV_ICON_NONE; }
-    if (active) { return SV_ICON_ACTIVE; }
-    return SV_ICON_IDLE;
+; Server tray icon color: yellow when off/starting/waiting auth, green when tailnet runs or bridges are ready, else gray.
+pub fn sv_icon(mode: u32, ts: u32, bridges_ready: bool) -> u32 {
+    if (mode != SV_MODE_ON) { return SV_ICON_YELLOW; }
+    if (ts == SV_TS_RUNNING or bridges_ready) { return SV_ICON_GREEN; }
+    if (ts == SV_TS_STARTING or ts == SV_TS_NEEDS_LOGIN or ts == SV_TS_NEEDS_MACHINE_AUTH) { return SV_ICON_YELLOW; }
+    return SV_ICON_GRAY;
 }
 
 ; The status line: SV_ST_OFF while not on, else the tailnet state.
@@ -313,17 +314,35 @@ test sv_icon_and_activity {
     assert sv_proxy_active(0, true, 76) == false;
     assert sv_proxy_active(0, true, 1000) == false;
 
-    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_IDLE;
-    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_ACTIVE;
-    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_NONE;
-    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE;
+    assert SV_ICON_GRAY == 0;
+    assert SV_ICON_YELLOW == 1;
+    assert SV_ICON_GREEN == 2;
+
+    // ModeOn: TSRunning or bridges_ready -> green
+    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_STARTING, true) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_MACHINE_AUTH, true) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_GREEN;
+    assert sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_GREEN;
+
+    // ModeOn, no bridges: starting / auth -> yellow; stopped / other -> gray
+    assert sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_ON, SV_TS_NEEDS_MACHINE_AUTH, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_ON, SV_TS_STOPPED, false) == SV_ICON_GRAY;
+    assert sv_icon(SV_MODE_ON, SV_TS_OTHER, false) == SV_ICON_GRAY;
+
+    // ModeOff -> always yellow regardless of tailnet or bridges
+    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_STARTING, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_NEEDS_LOGIN, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_NEEDS_MACHINE_AUTH, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_STOPPED, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_YELLOW;
+    assert sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_YELLOW;
 }
 
 test sv_client_acl_rules {

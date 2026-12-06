@@ -28,6 +28,11 @@ const (
 	GeminiOrigName   = "gemini.env.orig"
 	GeminiRecordName = "gemini-env.json"
 
+	// AntigravityOrigName and AntigravityRecordName are the backup artifacts
+	// for Antigravity desktop User/settings.json.
+	AntigravityOrigName   = "antigravity-settings.json.orig"
+	AntigravityRecordName = "antigravity-settings.json"
+
 	codexKey = "respect_system_proxy"
 	envProxy = "HTTPS_PROXY"
 )
@@ -148,7 +153,9 @@ var (
 	}
 	antigravityDomains = []string{
 		"antigravity.google",
+		"antigravity.google.com",
 		"daily-cloudcode-pa.googleapis.com",
+		"daily-cloudcode-pa.sandbox.googleapis.com",
 		"cloudcode-pa.googleapis.com",
 		"aicode.googleapis.com",
 		"businessaicode.googleapis.com",
@@ -647,6 +654,196 @@ func RestoreCodex(path, backupDir string) error {
 		return os.Remove(recPath)
 	}
 	if err := writeAtomic(path, joinLines(lines, trailingNL, crlf), fi.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Remove(recPath)
+}
+
+type antigravityRecord struct {
+	FileExisted    bool            `json:"file_existed"`
+	ProxyURL       string          `json:"proxy_url"`
+	HadPrevProxy   bool            `json:"had_prev_proxy"`
+	PrevProxy      json.RawMessage `json:"prev_proxy,omitempty"`
+	HadPrevSupport bool            `json:"had_prev_support"`
+	PrevSupport    json.RawMessage `json:"prev_support,omitempty"`
+}
+
+func jsonStringValue(raw json.RawMessage) (string, bool) {
+	if len(raw) == 0 {
+		return "", false
+	}
+	var s string
+	if err := json.Unmarshal(raw, &s); err != nil {
+		return "", false
+	}
+	return s, true
+}
+
+// ApplyAntigravity sets "http.proxy" and "http.proxySupport": "override" in
+// Antigravity's User/settings.json only if the Antigravity root app directory
+// exists. Original values and raw bytes are backed up reversibly.
+func ApplyAntigravity(settingsPath, proxyURL, backupDir string) error {
+	settingsPath = realPath(settingsPath)
+	appDir := filepath.Dir(filepath.Dir(settingsPath))
+	appFI, err := os.Stat(appDir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !appFI.IsDir() {
+		return fmt.Errorf("%s is not a directory", appDir)
+	}
+
+	var exists bool
+	var origData []byte
+	var mode fs.FileMode = 0o600
+	top := make(map[string]json.RawMessage)
+
+	data, err := os.ReadFile(settingsPath)
+	if err == nil {
+		exists = true
+		origData = data
+		if st, serr := os.Stat(settingsPath); serr == nil {
+			mode = st.Mode().Perm()
+		}
+		trimmed := bytes.TrimSpace(origData)
+		if len(trimmed) > 0 {
+			var parsed map[string]json.RawMessage
+			if jerr := json.Unmarshal(trimmed, &parsed); jerr != nil || parsed == nil {
+				return fmt.Errorf("%s: invalid JSON: %v", settingsPath, jerr)
+			}
+			top = parsed
+		}
+	} else if !errors.Is(err, fs.ErrNotExist) {
+		return err
+	}
+
+	curProxy, hasProxy := jsonStringValue(top["http.proxy"])
+	curSup, hasSup := jsonStringValue(top["http.proxySupport"])
+	if hasProxy && curProxy == proxyURL && hasSup && curSup == "override" {
+		return nil
+	}
+
+	if err := os.MkdirAll(backupDir, 0o700); err != nil {
+		return err
+	}
+	if exists {
+		if err := writeNew(filepath.Join(backupDir, AntigravityOrigName), origData); err != nil && !errors.Is(err, fs.ErrExist) {
+			return err
+		}
+	}
+
+	recPath := filepath.Join(backupDir, AntigravityRecordName)
+	var rec antigravityRecord
+	if prevRecData, rerr := os.ReadFile(recPath); rerr == nil && json.Unmarshal(prevRecData, &rec) == nil {
+		rec.ProxyURL = proxyURL
+	} else {
+		rec = antigravityRecord{
+			FileExisted: exists,
+			ProxyURL:    proxyURL,
+		}
+		if prev, ok := top["http.proxy"]; ok {
+			rec.HadPrevProxy = true
+			rec.PrevProxy = append(json.RawMessage(nil), prev...)
+		}
+		if prev, ok := top["http.proxySupport"]; ok {
+			rec.HadPrevSupport = true
+			rec.PrevSupport = append(json.RawMessage(nil), prev...)
+		}
+	}
+
+	proxyJSON, err := json.Marshal(proxyURL)
+	if err != nil {
+		return err
+	}
+	supportJSON, err := json.Marshal("override")
+	if err != nil {
+		return err
+	}
+	top["http.proxy"] = json.RawMessage(proxyJSON)
+	top["http.proxySupport"] = json.RawMessage(supportJSON)
+
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return err
+	}
+	recData, err := json.MarshalIndent(rec, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(recPath, append(recData, '\n'), 0o600); err != nil {
+		return err
+	}
+	return writeAtomic(settingsPath, append(out, '\n'), mode)
+}
+
+// RestoreAntigravity reverses ApplyAntigravity when "http.proxy" and
+// "http.proxySupport" still hold our managed values, preserving manual edits.
+func RestoreAntigravity(settingsPath, backupDir string) error {
+	settingsPath = realPath(settingsPath)
+	recPath := filepath.Join(backupDir, AntigravityRecordName)
+	recData, err := os.ReadFile(recPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var rec antigravityRecord
+	if err := json.Unmarshal(recData, &rec); err != nil {
+		return fmt.Errorf("%s: %w", recPath, err)
+	}
+
+	data, err := os.ReadFile(settingsPath)
+	if errors.Is(err, fs.ErrNotExist) {
+		return os.Remove(recPath)
+	}
+	if err != nil {
+		return err
+	}
+	fi, err := os.Stat(settingsPath)
+	if err != nil {
+		return err
+	}
+	trimmed := bytes.TrimSpace(data)
+	if len(trimmed) == 0 {
+		return os.Remove(recPath)
+	}
+	var top map[string]json.RawMessage
+	if jerr := json.Unmarshal(trimmed, &top); jerr != nil || top == nil {
+		return fmt.Errorf("%s: invalid JSON: %v", settingsPath, jerr)
+	}
+
+	curProxy, ok := jsonStringValue(top["http.proxy"])
+	if !ok || curProxy != rec.ProxyURL {
+		return os.Remove(recPath)
+	}
+	if rec.HadPrevProxy {
+		top["http.proxy"] = rec.PrevProxy
+	} else {
+		delete(top, "http.proxy")
+	}
+	if curSup, ok := jsonStringValue(top["http.proxySupport"]); ok && curSup == "override" {
+		if rec.HadPrevSupport {
+			top["http.proxySupport"] = rec.PrevSupport
+		} else {
+			delete(top, "http.proxySupport")
+		}
+	}
+
+	if !rec.FileExisted && len(top) == 0 {
+		if err := os.Remove(settingsPath); err != nil && !errors.Is(err, fs.ErrNotExist) {
+			return err
+		}
+		return os.Remove(recPath)
+	}
+	out, err := json.MarshalIndent(top, "", "  ")
+	if err != nil {
+		return err
+	}
+	if err := writeAtomic(settingsPath, append(out, '\n'), fi.Mode().Perm()); err != nil {
 		return err
 	}
 	return os.Remove(recPath)

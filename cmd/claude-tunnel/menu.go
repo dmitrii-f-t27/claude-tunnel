@@ -268,7 +268,8 @@ func viewOf(r checkResult) menuView {
 	return v
 }
 
-func menuFooter() string { return "Ternara lab · v" + version }
+func menuFooter() string   { return "Ternara lab · v" + version }
+func serverFooter() string { return menuFooter() + " · Серверная часть" }
 
 // clientSpec is the client menu. Order must match the act* and tog* constants.
 func clientSpec(initialMask uint32, toggle func(int), reconnect, check, bridges, copyReport, install, undo, quit func()) ui.Spec {
@@ -319,7 +320,9 @@ func clientSpec(initialMask uint32, toggle func(int), reconnect, check, bridges,
 // does not start it again until the next login.
 func serverSpec(subAction func(slot, act int), unblockAll, addBridge, copyBridges, disable, enable, quit func()) ui.Spec {
 	return ui.Spec{
-		Title: "CTS …",
+		Icon:    ui.IconTYellow,
+		Title:   "",
+		Tooltip: "T — Сервер",
 		Lines: []string{
 			"Статус: запуск…",
 			"",
@@ -364,7 +367,7 @@ func serverSpec(subAction func(slot, act int), unblockAll, addBridge, copyBridge
 			{Title: "Включить", Fn: enable, Hidden: true},
 			{Title: "Выход", Fn: quit},
 		},
-		Footer: menuFooter(),
+		Footer: serverFooter(),
 	}
 }
 
@@ -384,6 +387,7 @@ type serverState struct {
 
 type serverMenuView struct {
 	Title           string
+	Tooltip         string
 	Icon            ui.Icon
 	Lines           [srvNumLines]string
 	LoginVisible    bool
@@ -1121,23 +1125,25 @@ func serverView(s serverState) serverMenuView {
 		openConns = uint32(s.Stats.ActiveConns)
 	}
 	active := rules.ServerProxyActive(openConns, !s.Stats.LastActivity.IsZero(), elapsedSec(now, s.Stats.LastActivity))
-
-	switch rules.ServerIcon(s.Mode, ts, active) {
-	case rules.IconActive:
-		v.Icon = ui.IconCheckGreen
-	case rules.IconIdle:
-		v.Icon = ui.IconCheckTemplate
-	default:
-		v.Icon = ui.IconNone
+	bridgesReady := false
+	for _, b := range s.Bridges {
+		if b.Ready > 0 {
+			bridgesReady = true
+			break
+		}
 	}
 
-	switch rules.ServerTitle(s.Mode, ts) {
-	case rules.TitleOK:
-		v.Title = "CTS"
-	case rules.TitleOff:
-		v.Title = "CTS выкл"
+	v.Title = ""
+	switch rules.ServerIcon(s.Mode, ts, bridgesReady) {
+	case rules.ServerIconGreen:
+		v.Icon = ui.IconTGreen
+		v.Tooltip = "T — Сервер готов"
+	case rules.ServerIconYellow:
+		v.Icon = ui.IconTYellow
+		v.Tooltip = word(s.Mode != rules.ModeOn, "T — Сервер выключен", "T — Сервер не готов")
 	default:
-		v.Title = "CTS ✗"
+		v.Icon = ui.IconTGray
+		v.Tooltip = "T — Сервер не работает"
 	}
 
 	switch {

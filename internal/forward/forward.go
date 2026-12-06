@@ -123,21 +123,29 @@ func (f *Forwarder) handleSmart(c net.Conn) {
 	}
 
 	host, port, splitErr := net.SplitHostPort(req.Host)
-	switch v := rules.ProxyRequest(req.Method == http.MethodConnect, splitErr == nil && host != "", strictPort(port)); v {
-	case rules.ProxyGo:
-	case rules.ProxyMethodNotAllowed:
-		f.logf("forward: %s %s -> 405", req.Method, req.Host)
+	portNum := strictPort(port)
+	if v := rules.ProxyRequest(req.Method == http.MethodConnect, splitErr == nil && host != "", uint32(rules.TLSPort)); v != rules.ProxyGo {
+		switch v {
+		case rules.ProxyMethodNotAllowed:
+			f.logf("forward: %s %s -> 405", req.Method, req.Host)
+		default:
+			f.logf("forward: CONNECT %q -> 400", req.Host)
+		}
 		reply(c, v)
 		c.Close()
 		return
-	case rules.ProxyBadRequest:
-		f.logf("forward: CONNECT %q -> 400", req.Host)
-		reply(c, v)
-		c.Close()
-		return
-	default: // rules.ProxyForbidden: not port 443
-		f.logf("forward: CONNECT %s -> %d port", req.Host, v)
-		reply(c, v)
+	}
+	wantTunnel := f.ShouldTunnel(c.RemoteAddr(), host)
+	if wantTunnel {
+		if v := rules.ProxyRequest(true, true, portNum); v != rules.ProxyGo {
+			f.logf("forward: CONNECT %s -> %d port", req.Host, v)
+			reply(c, v)
+			c.Close()
+			return
+		}
+	} else if portNum == 0 {
+		f.logf("forward: CONNECT %s -> %d port", req.Host, rules.ProxyForbidden)
+		reply(c, rules.ProxyForbidden)
 		c.Close()
 		return
 	}
@@ -192,7 +200,7 @@ func (f *Forwarder) handleSmart(c net.Conn) {
 	var up net.Conn
 	var dialErr error
 	for _, a := range allowed {
-		upAddr := netip.AddrPortFrom(a, uint16(rules.TLSPort)).String()
+		upAddr := netip.AddrPortFrom(a, uint16(portNum)).String()
 		up, dialErr = f.directDial(ctx, upAddr)
 		if dialErr == nil {
 			break

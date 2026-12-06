@@ -368,9 +368,9 @@ const (
 	TitleOK  uint32 = C.SV_TITLE_OK
 	TitleOff uint32 = C.SV_TITLE_OFF
 
-	IconNone             uint32 = C.SV_ICON_NONE
-	IconIdle             uint32 = C.SV_ICON_IDLE
-	IconActive           uint32 = C.SV_ICON_ACTIVE
+	ServerIconGray       uint32 = C.SV_ICON_GRAY
+	ServerIconYellow     uint32 = C.SV_ICON_YELLOW
+	ServerIconGreen      uint32 = C.SV_ICON_GREEN
 	ServerActiveGraceSec uint32 = C.SV_ACTIVE_GRACE_SEC
 )
 
@@ -427,10 +427,10 @@ func ServerProxyActive(openConns uint32, hasActivity bool, sinceLastSec uint32) 
 	return bool(C.sv_proxy_active(C.uint32_t(openConns), C.bool(hasActivity), C.uint32_t(sinceLastSec)))
 }
 
-// ServerIcon is the server menu-bar icon code: IconNone, IconIdle or
-// IconActive.
-func ServerIcon(mode, ts uint32, active bool) uint32 {
-	return uint32(C.sv_icon(C.uint32_t(mode), C.uint32_t(ts), C.bool(active)))
+// ServerIcon is the server 3-color tray icon code: ServerIconGray,
+// ServerIconYellow or ServerIconGreen.
+func ServerIcon(mode, ts uint32, bridgesReady bool) uint32 {
+	return uint32(C.sv_icon(C.uint32_t(mode), C.uint32_t(ts), C.bool(bridgesReady)))
 }
 
 // ServerStatus is the server status code: StatusOff, or the tailnet state.

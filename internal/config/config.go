@@ -117,3 +117,14 @@ func CodexConfigPath(home string) string {
 func GeminiEnvPath(home string) string {
 	return filepath.Join(home, ".gemini", ".env")
 }
+
+// AntigravitySettingsPath is the Antigravity desktop settings file under home.
+func AntigravitySettingsPath(home string) string {
+	if runtime.GOOS == "windows" {
+		if appData := os.Getenv("APPDATA"); appData != "" {
+			return filepath.Join(appData, "Antigravity", "User", "settings.json")
+		}
+		return filepath.Join(home, "AppData", "Roaming", "Antigravity", "User", "settings.json")
+	}
+	return filepath.Join(home, "Library", "Application Support", "Antigravity", "User", "settings.json")
+}

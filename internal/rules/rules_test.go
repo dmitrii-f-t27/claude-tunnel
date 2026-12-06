@@ -260,10 +260,13 @@ func TestWrappersSmoke(t *testing.T) {
 	check("ServerActiveGraceSec", ServerActiveGraceSec == 75)
 	check("ServerProxyActive", ServerProxyActive(1, false, 100) && !ServerProxyActive(0, false, 0) &&
 		ServerProxyActive(0, true, 74) && !ServerProxyActive(0, true, 75))
-	check("ServerIcon", ServerIcon(ModeOn, TSRunning, false) == IconIdle &&
-		ServerIcon(ModeOn, TSRunning, true) == IconActive &&
-		ServerIcon(ModeOff, TSRunning, true) == IconNone &&
-		ServerIcon(ModeOn, TSNeedsLogin, true) == IconNone)
+	check("ServerIcon", ServerIconGray == 0 && ServerIconYellow == 1 && ServerIconGreen == 2 &&
+		ServerIcon(ModeOn, TSRunning, false) == ServerIconGreen &&
+		ServerIcon(ModeOn, TSStarting, true) == ServerIconGreen &&
+		ServerIcon(ModeOn, TSStarting, false) == ServerIconYellow &&
+		ServerIcon(ModeOn, TSNeedsLogin, false) == ServerIconYellow &&
+		ServerIcon(ModeOn, TSStopped, false) == ServerIconGray &&
+		ServerIcon(ModeOff, TSRunning, true) == ServerIconYellow)
 	check("ServerStatus", ServerStatus(ModeOn, TSStarting) == TSStarting && ServerStatus(ModeOff, TSRunning) == StatusOff)
 	check("ServerShowLogin", ServerShowLogin(ModeOn, TSNeedsLogin) && !ServerShowLogin(ModeOff, TSNeedsLogin))
 	check("ServerWritesAgent", ServerWritesAgent(true, false) && !ServerWritesAgent(true, true) && !ServerWritesAgent(false, false))

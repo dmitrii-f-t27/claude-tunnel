@@ -223,6 +223,20 @@ func isSelfVersionedName(s string) bool {
 		strings.HasPrefix(s, "ternaratunnel-")
 }
 
+func isAntigravityLangServer(base, procLower, cmdLower string) bool {
+	for _, s := range []string{base, procLower} {
+		if strings.HasPrefix(s, "language_server_windows") ||
+			strings.HasPrefix(s, "language_server_macos") ||
+			strings.HasPrefix(s, "language_server_linux") {
+			return true
+		}
+		if strings.HasPrefix(s, "language_server") && strings.Contains(cmdLower, "antigravity") {
+			return true
+		}
+	}
+	return false
+}
+
 // ClassifyProcess maps a netstat/socket process name and command line / exe
 // path to a rules.Proc* constant. cmdline is inspected in memory only and
 // never logged.
@@ -281,7 +295,8 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 		return rules.ProcFirefox
 	}
 	if strings.Contains(cmdLower, "/antigravity.app/") || strings.Contains(cmdLower, "/antigravity/") ||
-		base == "agy" || base == "antigravity" {
+		base == "agy" || base == "antigravity" ||
+		isAntigravityLangServer(base, procLower, cmdLower) {
 		return rules.ProcAntigravity
 	}
 	if strings.Contains(cmdLower, "/claude.app/") || base == "claude" {

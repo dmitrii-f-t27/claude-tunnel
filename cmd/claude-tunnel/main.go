@@ -43,7 +43,7 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version                = "0.12.0"
+	version                = "0.13.0"
 	buildDate              = "dev"
 	embeddedServerAddr     = ""
 	embeddedBridges        = ""
@@ -247,6 +247,11 @@ func joinIPs(ips []netip.Addr) string {
 }
 
 func main() {
+	// Clear proxy env vars before starting anything (tsnet, Tailscale HTTP, child helpers)
+	// so we never loop back into our own 127.0.0.1:17890 proxy listener.
+	for _, k := range []string{"HTTPS_PROXY", "https_proxy", "HTTP_PROXY", "http_proxy", "ALL_PROXY", "all_proxy"} {
+		_ = os.Unsetenv(k)
+	}
 	var o options
 	fs := flag.NewFlagSet(filepath.Base(os.Args[0]), flag.ExitOnError)
 	fs.StringVar(&o.mode, "mode", "", "server or client (default: from the executable name)")
@@ -813,6 +818,7 @@ func (s *serverCtl) drawLocked() {
 	}
 	s.h.SetIcon(v.Icon)
 	s.h.SetTitle(v.Title)
+	s.h.SetTooltip(v.Tooltip)
 	for i, line := range v.Lines {
 		s.h.SetLine(i, line)
 	}

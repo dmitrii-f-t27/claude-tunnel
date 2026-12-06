@@ -543,6 +543,9 @@ func TestMenuSpecs(t *testing.T) {
 	}
 
 	ss := serverSpec(func(int, int) {}, nop, nop, nop, nop, nop, nop)
+	if ss.Title != "" || ss.Icon != ui.IconTYellow || ss.Tooltip != "T — Сервер" {
+		t.Errorf("server spec header = (%q, icon=%v, tip=%q), want (\"\", IconTYellow, \"T — Сервер\")", ss.Title, ss.Icon, ss.Tooltip)
+	}
 	wantSrv := map[int]string{
 		srvActUnblockAll:  "Разрешить всех отключённых",
 		srvActAddBridge:   "Подключить мост РФ (Yandex / VK)…",
@@ -576,8 +579,9 @@ func TestMenuSpecs(t *testing.T) {
 			t.Errorf("server menu has %q", l)
 		}
 	}
-	if ss.Footer != wantFooter {
-		t.Errorf("server spec Footer = %q, want %q", ss.Footer, wantFooter)
+	wantSrvFooter := "Ternara lab · v" + version + " · Серверная часть"
+	if ss.Footer != wantSrvFooter {
+		t.Errorf("server spec Footer = %q, want %q", ss.Footer, wantSrvFooter)
 	}
 }
 
@@ -643,36 +647,56 @@ func (f *fakeHandle) snapshot() (icon ui.Icon, title string, line0 string, disab
 func TestServerView(t *testing.T) {
 	boom := errors.New("boom")
 	cases := []struct {
-		mode         uint32
-		state        string
-		err          error
-		icon         ui.Icon
-		title, line0 string
-		login        bool
+		mode           uint32
+		state          string
+		err            error
+		icon           ui.Icon
+		tooltip, title string
+		line0          string
+		login          bool
 	}{
-		{rules.ModeOn, "Running", nil, ui.IconCheckTemplate, "CTS", "Статус: подключён", false},
-		{rules.ModeOn, "NeedsLogin", nil, ui.IconNone, "CTS ✗", "Статус: нужен вход", true},
-		{rules.ModeOn, "NeedsMachineAuth", nil, ui.IconNone, "CTS ✗", "Статус: ждёт одобрения в консоли", false},
-		{rules.ModeOn, "Starting", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "NoState", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "", nil, ui.IconNone, "CTS ✗", "Статус: запуск…", false},
-		{rules.ModeOn, "Stopped", nil, ui.IconNone, "CTS ✗", "Статус: остановлен", false},
-		{rules.ModeOn, "InUseOtherUser", nil, ui.IconNone, "CTS ✗", "Статус: InUseOtherUser", false},
-		{rules.ModeOn, "Running", boom, ui.IconNone, "CTS ✗", "Статус: ошибка: boom", false},
-		{rules.ModeOn, "NeedsLogin", boom, ui.IconNone, "CTS ✗", "Статус: ошибка: boom", false},
-		{rules.ModeOff, "Running", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "NeedsLogin", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "Stopped", nil, ui.IconNone, "CTS выкл", "Статус: выключен", false},
-		{rules.ModeOff, "Running", boom, ui.IconNone, "CTS выкл", "Статус: выключен", false},
+		{rules.ModeOn, "Running", nil, ui.IconTGreen, "T — Сервер готов", "", "Статус: подключён", false},
+		{rules.ModeOn, "NeedsLogin", nil, ui.IconTYellow, "T — Сервер не готов", "", "Статус: нужен вход", true},
+		{rules.ModeOn, "NeedsMachineAuth", nil, ui.IconTYellow, "T — Сервер не готов", "", "Статус: ждёт одобрения в консоли", false},
+		{rules.ModeOn, "Starting", nil, ui.IconTYellow, "T — Сервер не готов", "", "Статус: запуск…", false},
+		{rules.ModeOn, "NoState", nil, ui.IconTYellow, "T — Сервер не готов", "", "Статус: запуск…", false},
+		{rules.ModeOn, "", nil, ui.IconTYellow, "T — Сервер не готов", "", "Статус: запуск…", false},
+		{rules.ModeOn, "Stopped", nil, ui.IconTGray, "T — Сервер не работает", "", "Статус: остановлен", false},
+		{rules.ModeOn, "InUseOtherUser", nil, ui.IconTGray, "T — Сервер не работает", "", "Статус: InUseOtherUser", false},
+		{rules.ModeOn, "Running", boom, ui.IconTGray, "T — Сервер не работает", "", "Статус: ошибка: boom", false},
+		{rules.ModeOn, "NeedsLogin", boom, ui.IconTGray, "T — Сервер не работает", "", "Статус: ошибка: boom", false},
+		{rules.ModeOff, "Running", nil, ui.IconTYellow, "T — Сервер выключен", "", "Статус: выключен", false},
+		{rules.ModeOff, "NeedsLogin", nil, ui.IconTYellow, "T — Сервер выключен", "", "Статус: выключен", false},
+		{rules.ModeOff, "Stopped", nil, ui.IconTYellow, "T — Сервер выключен", "", "Статус: выключен", false},
+		{rules.ModeOff, "Running", boom, ui.IconTYellow, "T — Сервер выключен", "", "Статус: выключен", false},
 	}
 	for _, c := range cases {
 		v := serverView(serverState{Mode: c.mode, State: c.state, IPs: "100.64.0.1", Err: c.err})
-		if v.Icon != c.icon || v.Title != c.title || v.Lines[srvLineStatus] != c.line0 ||
+		if v.Icon != c.icon || v.Tooltip != c.tooltip || v.Title != c.title || v.Lines[srvLineStatus] != c.line0 ||
 			v.Lines[srvLineAddr] != "Адрес в tailnet: 100.64.0.1" || v.LoginVisible != c.login {
-			t.Errorf("serverView(%d, %q, %v) = icon=%v %q %q %q %v, want icon=%v %q %q %v",
-				c.mode, c.state, c.err, v.Icon, v.Title, v.Lines[srvLineStatus], v.Lines[srvLineAddr], v.LoginVisible,
-				c.icon, c.title, c.line0, c.login)
+			t.Errorf("serverView(%d, %q, %v) = icon=%v tip=%q %q %q %q %v, want icon=%v tip=%q %q %q %v",
+				c.mode, c.state, c.err, v.Icon, v.Tooltip, v.Title, v.Lines[srvLineStatus], v.Lines[srvLineAddr], v.LoginVisible,
+				c.icon, c.tooltip, c.title, c.line0, c.login)
 		}
+	}
+	// Ready RF bridge makes T icon green while tailnet is still Starting; ModeOff stays yellow even with ready bridge.
+	vBridgeReady := serverView(serverState{
+		Mode:    rules.ModeOn,
+		State:   "Starting",
+		IPs:     "—",
+		Bridges: []bridge.BridgeStatus{{Name: "YC", Ready: 1}},
+	})
+	if vBridgeReady.Icon != ui.IconTGreen || vBridgeReady.Tooltip != "T — Сервер готов" {
+		t.Errorf("Starting with ready bridge = icon=%v tip=%q, want IconTGreen", vBridgeReady.Icon, vBridgeReady.Tooltip)
+	}
+	vBridgeOff := serverView(serverState{
+		Mode:    rules.ModeOff,
+		State:   "Running",
+		IPs:     "100.64.0.1",
+		Bridges: []bridge.BridgeStatus{{Name: "YC", Ready: 1}},
+	})
+	if vBridgeOff.Icon != ui.IconTYellow || vBridgeOff.Tooltip != "T — Сервер выключен" {
+		t.Errorf("ModeOff with ready bridge = icon=%v tip=%q, want IconTYellow", vBridgeOff.Icon, vBridgeOff.Tooltip)
 	}
 	for state, code := range map[string]uint32{"Running": rules.TSRunning, "NeedsLogin": rules.TSNeedsLogin,
 		"NeedsMachineAuth": rules.TSNeedsMachineAuth, "Starting": rules.TSStarting, "NoState": rules.TSStarting,
@@ -700,14 +724,14 @@ func TestServerViewActivityAndGrace(t *testing.T) {
 			LastActivity: now.Add(-10 * time.Second),
 		},
 	})
-	if v.Icon != ui.IconCheckGreen || v.Title != "CTS" {
+	if v.Icon != ui.IconTGreen || v.Title != "" {
 		t.Fatalf("active open: icon=%v title=%q", v.Icon, v.Title)
 	}
 	if want := "Туннель: активен (2 соед., всего 5, ↑1.2 КБ ↓2.0 КБ)"; v.Lines[srvLineTunnel] != want {
 		t.Fatalf("active open tunnel = %q, want %q", v.Lines[srvLineTunnel], want)
 	}
 
-	// Grace boundary: 74s -> green icon; 75s -> template icon.
+	// Grace boundary: 74s -> active tunnel line; 75s -> idle tunnel line (icon stays green while Running).
 	st74 := proxy.Stats{
 		ActiveConns:  0,
 		TotalConns:   5,
@@ -716,8 +740,8 @@ func TestServerViewActivityAndGrace(t *testing.T) {
 		LastActivity: now.Add(-74 * time.Second),
 	}
 	v74 := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st74})
-	if v74.Icon != ui.IconCheckGreen {
-		t.Fatalf("74s grace: icon=%v, want IconCheckGreen", v74.Icon)
+	if v74.Icon != ui.IconTGreen {
+		t.Fatalf("74s grace: icon=%v, want IconTGreen", v74.Icon)
 	}
 	if want := "Туннель: активен (всего 5, ↑512 Б ↓1.0 КБ, посл. 14:28:46)"; v74.Lines[srvLineTunnel] != want {
 		t.Fatalf("74s tunnel = %q, want %q", v74.Lines[srvLineTunnel], want)
@@ -726,17 +750,17 @@ func TestServerViewActivityAndGrace(t *testing.T) {
 	st75 := st74
 	st75.LastActivity = now.Add(-75 * time.Second)
 	v75 := serverView(serverState{Mode: rules.ModeOn, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st75})
-	if v75.Icon != ui.IconCheckTemplate {
-		t.Fatalf("75s grace expired: icon=%v, want IconCheckTemplate", v75.Icon)
+	if v75.Icon != ui.IconTGreen {
+		t.Fatalf("75s grace expired: icon=%v, want IconTGreen", v75.Icon)
 	}
 	if want := "Туннель: ожидание (всего 5, ↑512 Б ↓1.0 КБ, посл. 14:28:45)"; v75.Lines[srvLineTunnel] != want {
 		t.Fatalf("75s tunnel = %q, want %q", v75.Lines[srvLineTunnel], want)
 	}
 
-	// ModeOff or tailnet error clears icon even with active stats.
+	// ModeOff -> yellow standby icon; tailnet error -> gray icon, even with active stats.
 	vOff := serverView(serverState{Mode: rules.ModeOff, State: "Running", IPs: "100.64.0.1", Now: now, Stats: st74})
-	if vOff.Icon != ui.IconNone {
-		t.Fatalf("ModeOff icon=%v, want IconNone", vOff.Icon)
+	if vOff.Icon != ui.IconTYellow {
+		t.Fatalf("ModeOff icon=%v, want IconTYellow", vOff.Icon)
 	}
 	if want := "Туннель: остановлен (всего 5, ↑512 Б ↓1.0 КБ)"; vOff.Lines[srvLineTunnel] != want {
 		t.Fatalf("ModeOff tunnel = %q, want %q", vOff.Lines[srvLineTunnel], want)
@@ -746,8 +770,8 @@ func TestServerViewActivityAndGrace(t *testing.T) {
 		t.Fatalf("ModeOff zero tunnel = %q", vOffZero.Lines[srvLineTunnel])
 	}
 	vErr := serverView(serverState{Mode: rules.ModeOn, State: "Running", Err: errors.New("down"), IPs: "100.64.0.1", Now: now, Stats: st74})
-	if vErr.Icon != ui.IconNone {
-		t.Fatalf("tailnet error icon=%v, want IconNone", vErr.Icon)
+	if vErr.Icon != ui.IconTGray {
+		t.Fatalf("tailnet error icon=%v, want IconTGray", vErr.Icon)
 	}
 }
 
@@ -904,7 +928,7 @@ func TestServerDisableEnable(t *testing.T) {
 	ctl, h, calls := testCtl(true, false, nil)
 	peers := []tsn.PeerInfo{{HostName: "laptop", IPs: []netip.Addr{netip.MustParseAddr("100.64.0.2")}, Online: true}}
 	ctl.update("Running", "", "100.64.0.1", nil, peers, nil, proxy.Stats{})
-	if icon, title, _, _, _ := h.snapshot(); icon != ui.IconCheckTemplate || title != "CTS" {
+	if icon, title, _, _, _ := h.snapshot(); icon != ui.IconTGreen || title != "" {
 		t.Fatalf("icon=%v title %q", icon, title)
 	}
 
@@ -921,11 +945,17 @@ func TestServerDisableEnable(t *testing.T) {
 	if got := strings.Join(*calls, " "); got != "setEnabled(false)" {
 		t.Fatalf("calls %q, want setEnabled(false) once", got)
 	}
-	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconNone || title != "CTS выкл" || line0 != "Статус: выключен" || dis || !en {
+	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconTYellow || title != "" || line0 != "Статус: выключен" || dis || !en {
 		t.Fatalf("after Выключить: icon=%v %q %q Выключить shown %v, Включить shown %v", icon, title, line0, dis, en)
 	}
+	h.mu.Lock()
+	tipOff := h.tooltip
+	h.mu.Unlock()
+	if tipOff != "T — Сервер выключен" {
+		t.Fatalf("after Выключить tooltip = %q", tipOff)
+	}
 	ctl.update("Running", "", "100.64.0.1", nil, peers, nil, proxy.Stats{})
-	if icon, title, line0, _, _ := h.snapshot(); icon != ui.IconNone || title != "CTS выкл" || line0 != "Статус: выключен" {
+	if icon, title, line0, _, _ := h.snapshot(); icon != ui.IconTYellow || title != "" || line0 != "Статус: выключен" {
 		t.Fatalf("a status read turned the off title into icon=%v %q %q", icon, title, line0)
 	}
 
@@ -933,8 +963,14 @@ func TestServerDisableEnable(t *testing.T) {
 	if got := strings.Join(*calls, " "); got != "setEnabled(false) setEnabled(true)" {
 		t.Fatalf("calls %q", got)
 	}
-	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconCheckTemplate || title != "CTS" || line0 != "Статус: подключён" || !dis || en {
+	if icon, title, line0, dis, en := h.snapshot(); icon != ui.IconTGreen || title != "" || line0 != "Статус: подключён" || !dis || en {
 		t.Fatalf("after Включить: icon=%v %q %q Выключить shown %v, Включить shown %v", icon, title, line0, dis, en)
+	}
+	h.mu.Lock()
+	tipOn := h.tooltip
+	h.mu.Unlock()
+	if tipOn != "T — Сервер готов" {
+		t.Fatalf("after Включить tooltip = %q", tipOn)
 	}
 }
 
@@ -1081,8 +1117,9 @@ func TestClientToggleApp(t *testing.T) {
 	home := filepath.Join(tmp, "home")
 	codexDir := filepath.Join(home, ".codex")
 	geminiDir := filepath.Join(home, ".gemini")
+	agDir := filepath.Join(home, "Library", "Application Support", "Antigravity", "User")
 	claudeDir := filepath.Join(home, ".claude")
-	for _, d := range []string{stateDir, codexDir, geminiDir, claudeDir} {
+	for _, d := range []string{stateDir, codexDir, geminiDir, agDir, claudeDir} {
 		if err := os.MkdirAll(d, 0o700); err != nil {
 			t.Fatal(err)
 		}
@@ -1099,6 +1136,10 @@ func TestClientToggleApp(t *testing.T) {
 	if err := os.WriteFile(geminiEnv, []byte("GEMINI_API_KEY=x\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	agCfg := filepath.Join(agDir, "settings.json")
+	if err := os.WriteFile(agCfg, []byte("{\"editor.fontSize\": 14}\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	claudeSettings := filepath.Join(claudeDir, "settings.json")
 	if err := os.WriteFile(claudeSettings, []byte(`{"model":"opus"}`), 0o600); err != nil {
 		t.Fatal(err)
@@ -1111,21 +1152,39 @@ func TestClientToggleApp(t *testing.T) {
 		mask:     rules.AppDefault,
 		h:        h,
 		paths: sysconf.Paths{
-			Settings:    claudeSettings,
-			CodexConfig: codexCfg,
-			GeminiEnv:   geminiEnv,
-			BackupDir:   filepath.Join(stateDir, "backup"),
-			Installed:   installedPath,
+			Settings:            claudeSettings,
+			CodexConfig:         codexCfg,
+			GeminiEnv:           geminiEnv,
+			AntigravitySettings: agCfg,
+			BackupDir:           filepath.Join(stateDir, "backup"),
+			Installed:           installedPath,
 		},
 	}
 	c.syncAppConfigs(c.currentMask())
 
-	// Initially Chrome is OFF, Codex & Gemini & Claude are ON.
+	// Initially Chrome is OFF, Codex & Gemini & Antigravity & Claude are ON.
 	if b, err := os.ReadFile(codexCfg); err != nil || !strings.Contains(string(b), "respect_system_proxy = true") {
 		t.Fatalf("codex not enabled on sync: %v\n%s", err, b)
 	}
 	if b, err := os.ReadFile(geminiEnv); err != nil || !strings.Contains(string(b), "HTTPS_PROXY="+config.ClientProxyURL) {
 		t.Fatalf("gemini not enabled on sync: %v\n%s", err, b)
+	}
+	if b, err := os.ReadFile(agCfg); err != nil || !strings.Contains(string(b), config.ClientProxyURL) || !strings.Contains(string(b), `"override"`) {
+		t.Fatalf("antigravity not enabled on sync: %v\n%s", err, b)
+	}
+
+	// Toggle Antigravity OFF -> removes http.proxy and restores settings.json.
+	c.toggleApp(togAntigravity)
+	wantMask := rules.AppDefault &^ rules.AppAntigravity
+	if got := c.currentMask(); got != wantMask {
+		t.Fatalf("mask after antigravity off = %d, want %d", got, wantMask)
+	}
+	if b, _ := os.ReadFile(agCfg); strings.Contains(string(b), "http.proxy") || !strings.Contains(string(b), "editor.fontSize") {
+		t.Fatalf("antigravity config not restored after toggle off:\n%s", b)
+	}
+	c.toggleApp(togAntigravity)
+	if b, _ := os.ReadFile(agCfg); !strings.Contains(string(b), config.ClientProxyURL) {
+		t.Fatalf("antigravity config not re-applied after toggle on:\n%s", b)
 	}
 
 	// Toggle Chrome ON.
@@ -1136,7 +1195,7 @@ func TestClientToggleApp(t *testing.T) {
 	if !chromeChecked {
 		t.Fatal("fakeHandle toggle Chrome not checked")
 	}
-	wantMask := rules.AppDefault | rules.AppChrome
+	wantMask = rules.AppDefault | rules.AppChrome
 	if got := c.currentMask(); got != wantMask {
 		t.Fatalf("mask = %d, want %d", got, wantMask)
 	}

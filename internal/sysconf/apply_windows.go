@@ -80,10 +80,11 @@ func RealPaths(stateDir string) (Paths, error) {
 		stateDir = config.ClientStateDir(home)
 	}
 	return Paths{
-		Settings:       config.ClaudeSettingsPath(home),
-		CodexConfig:    config.CodexConfigPath(home),
-		GeminiEnv:      config.GeminiEnvPath(home),
-		StateDir:       stateDir,
+		Settings:            config.ClaudeSettingsPath(home),
+		CodexConfig:         config.CodexConfigPath(home),
+		GeminiEnv:           config.GeminiEnvPath(home),
+		AntigravitySettings: config.AntigravitySettingsPath(home),
+		StateDir:            stateDir,
 		BackupDir:      filepath.Join(stateDir, "backup"),
 		Installed:      filepath.Join(stateDir, "installed.json"),
 		Exe:            exe,
@@ -101,8 +102,9 @@ func (p Paths) check() error {
 		}
 	}
 	for name, v := range map[string]string{
-		"CodexConfig": p.CodexConfig,
-		"GeminiEnv":   p.GeminiEnv,
+		"CodexConfig":         p.CodexConfig,
+		"GeminiEnv":           p.GeminiEnv,
+		"AntigravitySettings": p.AntigravitySettings,
 	} {
 		if v != "" && !filepath.IsAbs(v) {
 			return fmt.Errorf("sysconf: path %s is not absolute: %q", name, v)
@@ -350,6 +352,14 @@ func Undo(r Runner, p Paths) error {
 		if err := appcfg.RestoreGemini(p.GeminiEnv, p.BackupDir); err != nil {
 			return err
 		}
+	}
+	if p.AntigravitySettings != "" {
+		if err := appcfg.RestoreAntigravity(p.AntigravitySettings, p.BackupDir); err != nil {
+			return err
+		}
+	}
+	if err := RestoreEnvProxy(p.BackupDir); err != nil {
+		return err
 	}
 	_ = setWindowsRunKey(p.Exe, false)
 	for _, f := range []string{p.Installed, proxiesPath} {

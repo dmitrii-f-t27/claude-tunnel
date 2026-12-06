@@ -509,9 +509,9 @@ const (
 	pureSVTitleOK  uint32 = 1
 	pureSVTitleOff uint32 = 2
 
-	pureSVIconNone             uint32 = 0
-	pureSVIconIdle             uint32 = 1
-	pureSVIconActive           uint32 = 2
+	pureSVIconGray             uint32 = 0
+	pureSVIconYellow           uint32 = 1
+	pureSVIconGreen            uint32 = 2
 	pureSVServerActiveGraceSec uint32 = 75
 )
 
@@ -577,14 +577,17 @@ func pureServerProxyActive(openConns uint32, hasActivity bool, sinceLastSec uint
 	return false
 }
 
-func pureServerIcon(mode, ts uint32, active bool) uint32 {
-	if pureServerTitle(mode, ts) != pureSVTitleOK {
-		return pureSVIconNone
+func pureServerIcon(mode, ts uint32, bridgesReady bool) uint32 {
+	if mode != pureSVModeOn {
+		return pureSVIconYellow
 	}
-	if active {
-		return pureSVIconActive
+	if ts == pureSVTSRunning || bridgesReady {
+		return pureSVIconGreen
 	}
-	return pureSVIconIdle
+	if ts == pureSVTSStarting || ts == pureSVTSNeedsLogin || ts == pureSVTSNeedsMachineAuth {
+		return pureSVIconYellow
+	}
+	return pureSVIconGray
 }
 
 func pureServerStatus(mode, ts uint32) uint32 {

@@ -597,6 +597,168 @@ func TestPathsMustBeAbsolute(t *testing.T) {
 	if err := Undo(f, p3); err == nil {
 		t.Fatal("relative GeminiEnv accepted")
 	}
+	p4, _ := testPaths(t)
+	p4.AntigravitySettings = "relative/settings.json"
+	if err := Undo(f, p4); err == nil {
+		t.Fatal("relative AntigravitySettings accepted")
+	}
+}
+
+type fakeEnvEntry struct {
+	val     string
+	valType uint32
+}
+
+type fakeEnvStore struct {
+	vars       map[string]fakeEnvEntry
+	sets       int
+	dels       int
+	broadcasts int
+}
+
+func newFakeEnvStore() *fakeEnvStore {
+	return &fakeEnvStore{vars: make(map[string]fakeEnvEntry)}
+}
+
+func (s *fakeEnvStore) get(name string) (string, uint32, bool, error) {
+	e, ok := s.vars[name]
+	return e.val, e.valType, ok, nil
+}
+
+func (s *fakeEnvStore) set(name, val string, valType uint32) error {
+	s.sets++
+	s.vars[name] = fakeEnvEntry{val: val, valType: valType}
+	return nil
+}
+
+func (s *fakeEnvStore) del(name string) error {
+	s.dels++
+	delete(s.vars, name)
+	return nil
+}
+
+func (s *fakeEnvStore) broadcast() {
+	s.broadcasts++
+}
+
+func TestEnvProxyMergeNoProxy(t *testing.T) {
+	cases := []struct {
+		in, want string
+	}{
+		{"", "localhost,127.0.0.1,::1,.local"},
+		{"10.0.0.0/8, localhost , 127.0.0.1", "10.0.0.0/8,localhost,127.0.0.1,::1,.local"},
+		{"LOCALHOST,.local,::1,127.0.0.1", "LOCALHOST,.local,::1,127.0.0.1"},
+		{", 192.168.0.0/16 , ,", "192.168.0.0/16,localhost,127.0.0.1,::1,.local"},
+	}
+	for _, tc := range cases {
+		if got := mergeNoProxy(tc.in); got != tc.want {
+			t.Errorf("mergeNoProxy(%q) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}
+
+func TestEnvProxyWithFakeStore(t *testing.T) {
+	backup := t.TempDir()
+	st := newFakeEnvStore()
+
+	// Fresh HKCU\Environment: sets HTTPS_PROXY & NO_PROXY, idempotent repeat, then deletes on restore.
+	if err := applyEnvProxyWith(st, "http://127.0.0.1:17890", backup); err != nil {
+		t.Fatal(err)
+	}
+	if st.vars[envHTTPSProxy].val != "http://127.0.0.1:17890" || st.vars[envNoProxy].val != "localhost,127.0.0.1,::1,.local" {
+		t.Fatalf("after apply: %+v", st.vars)
+	}
+	if st.broadcasts != 1 {
+		t.Fatalf("broadcasts = %d, want 1", st.broadcasts)
+	}
+	setsBefore, bcBefore := st.sets, st.broadcasts
+	if err := applyEnvProxyWith(st, "http://127.0.0.1:17890", backup); err != nil {
+		t.Fatal(err)
+	}
+	if st.sets != setsBefore || st.broadcasts != bcBefore {
+		t.Fatalf("second apply not idempotent: sets %d->%d, bc %d->%d", setsBefore, st.sets, bcBefore, st.broadcasts)
+	}
+	if err := restoreEnvProxyWith(st, backup); err != nil {
+		t.Fatal(err)
+	}
+	if len(st.vars) != 0 || st.broadcasts != 2 {
+		t.Fatalf("after restore: vars=%+v bc=%d", st.vars, st.broadcasts)
+	}
+	if _, err := os.Stat(filepath.Join(backup, envProxyBackupName)); !os.IsNotExist(err) {
+		t.Fatalf("backup %s left after restore", envProxyBackupName)
+	}
+
+	// Pre-existing REG_EXPAND_SZ HTTPS_PROXY and custom NO_PROXY preserved across multiple applies.
+	st = newFakeEnvStore()
+	st.vars[envHTTPSProxy] = fakeEnvEntry{val: "http://corp.example:3128", valType: 2}
+	st.vars[envNoProxy] = fakeEnvEntry{val: "10.0.0.0/8,localhost", valType: regTypeSZ}
+	if err := applyEnvProxyWith(st, "http://127.0.0.1:17890", backup); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyEnvProxyWith(st, "http://127.0.0.1:17892", backup); err != nil {
+		t.Fatal(err)
+	}
+	if st.vars[envHTTPSProxy].val != "http://127.0.0.1:17892" {
+		t.Fatalf("updated proxy = %+v", st.vars[envHTTPSProxy])
+	}
+	if err := restoreEnvProxyWith(st, backup); err != nil {
+		t.Fatal(err)
+	}
+	if st.vars[envHTTPSProxy] != (fakeEnvEntry{val: "http://corp.example:3128", valType: 2}) {
+		t.Fatalf("restored HTTPS_PROXY = %+v", st.vars[envHTTPSProxy])
+	}
+	if st.vars[envNoProxy] != (fakeEnvEntry{val: "10.0.0.0/8,localhost", valType: regTypeSZ}) {
+		t.Fatalf("restored NO_PROXY = %+v", st.vars[envNoProxy])
+	}
+
+	// Manual edit guard: if user changed HTTPS_PROXY, restore leaves HTTPS_PROXY alone while reverting NO_PROXY.
+	st = newFakeEnvStore()
+	if err := applyEnvProxyWith(st, "http://127.0.0.1:17890", backup); err != nil {
+		t.Fatal(err)
+	}
+	st.vars[envHTTPSProxy] = fakeEnvEntry{val: "http://manual:9999", valType: regTypeSZ}
+	if err := restoreEnvProxyWith(st, backup); err != nil {
+		t.Fatal(err)
+	}
+	if st.vars[envHTTPSProxy].val != "http://manual:9999" {
+		t.Fatalf("restore clobbered manual HTTPS_PROXY: %+v", st.vars[envHTTPSProxy])
+	}
+	if _, ok := st.vars[envNoProxy]; ok {
+		t.Fatalf("NO_PROXY should have been removed: %+v", st.vars)
+	}
+}
+
+func TestUndoRestoresAntigravity(t *testing.T) {
+	p, tmp := testPaths(t)
+	home := filepath.Join(tmp, "home")
+	p.AntigravitySettings = filepath.Join(home, "Library", "Application Support", "Antigravity", "User", "settings.json")
+	_ = os.MkdirAll(filepath.Dir(p.AntigravitySettings), 0o700)
+	const agOrig = "{\n  \"editor.fontSize\": 14\n}\n"
+	if err := os.WriteFile(p.AntigravitySettings, []byte(agOrig), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	f := newFake(t)
+	if err := Apply(f, p); err != nil {
+		t.Fatal(err)
+	}
+	if err := appcfg.ApplyAntigravity(p.AntigravitySettings, config.ClientProxyURL, p.BackupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyEnvProxy(config.ClientProxyURL, p.BackupDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := Undo(f, p); err != nil {
+		t.Fatalf("Undo: %v", err)
+	}
+	gotAG, _ := os.ReadFile(p.AntigravitySettings)
+	var obj map[string]any
+	if err := json.Unmarshal(gotAG, &obj); err != nil {
+		t.Fatalf("invalid restored settings.json: %v (%q)", err, gotAG)
+	}
+	if _, hasProxy := obj["http.proxy"]; hasProxy || obj["editor.fontSize"] != float64(14) {
+		t.Fatalf("Antigravity settings not restored: %#v", obj)
+	}
 }
 
 func TestUndoRestoresCodexAndGemini(t *testing.T) {

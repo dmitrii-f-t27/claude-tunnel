@@ -33,9 +33,9 @@
 #define SV_TITLE_NO 0
 #define SV_TITLE_OK 1
 #define SV_TITLE_OFF 2
-#define SV_ICON_NONE 0
-#define SV_ICON_IDLE 1
-#define SV_ICON_ACTIVE 2
+#define SV_ICON_GRAY 0
+#define SV_ICON_YELLOW 1
+#define SV_ICON_GREEN 2
 #define SV_ACTIVE_GRACE_SEC 75
 #define SV_START_SERVE 0
 #define SV_START_HANDOVER 1
@@ -60,7 +60,7 @@ bool sv_show_enable(uint32_t mode);
 bool sv_exits(uint32_t action);
 uint32_t sv_title(uint32_t mode, uint32_t ts);
 bool sv_proxy_active(uint32_t open_conns, bool has_activity, uint32_t since_last_sec);
-uint32_t sv_icon(uint32_t mode, uint32_t ts, bool active);
+uint32_t sv_icon(uint32_t mode, uint32_t ts, bool bridges_ready);
 uint32_t sv_status(uint32_t mode, uint32_t ts);
 bool sv_show_login(uint32_t mode, uint32_t ts);
 bool sv_writes_agent(bool in_bundle, bool no_system);
@@ -125,14 +125,17 @@ bool sv_proxy_active(uint32_t open_conns, bool has_activity, uint32_t since_last
     return false;
 }
 
-uint32_t sv_icon(uint32_t mode, uint32_t ts, bool active) {
-    if ((sv_title(mode, ts) != SV_TITLE_OK)) {
-        return SV_ICON_NONE;
+uint32_t sv_icon(uint32_t mode, uint32_t ts, bool bridges_ready) {
+    if ((mode != SV_MODE_ON)) {
+        return SV_ICON_YELLOW;
     }
-    if (active) {
-        return SV_ICON_ACTIVE;
+    if (((ts == SV_TS_RUNNING) || bridges_ready)) {
+        return SV_ICON_GREEN;
     }
-    return SV_ICON_IDLE;
+    if ((((ts == SV_TS_STARTING) || (ts == SV_TS_NEEDS_LOGIN)) || (ts == SV_TS_NEEDS_MACHINE_AUTH))) {
+        return SV_ICON_YELLOW;
+    }
+    return SV_ICON_GRAY;
 }
 
 uint32_t sv_status(uint32_t mode, uint32_t ts) {
@@ -344,17 +347,29 @@ void test_sv_icon_and_activity(void) {
     assert((sv_proxy_active(0, true, 75) == false));
     assert((sv_proxy_active(0, true, 76) == false));
     assert((sv_proxy_active(0, true, 1000) == false));
-    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_IDLE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_ACTIVE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_NONE));
-    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_NONE));
+    assert((SV_ICON_GRAY == 0));
+    assert((SV_ICON_YELLOW == 1));
+    assert((SV_ICON_GREEN == 2));
+    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, false) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_RUNNING, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STARTING, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_MACHINE_AUTH, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STOPPED, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_OTHER, true) == SV_ICON_GREEN));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STARTING, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_LOGIN, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_ON, SV_TS_NEEDS_MACHINE_AUTH, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_ON, SV_TS_STOPPED, false) == SV_ICON_GRAY));
+    assert((sv_icon(SV_MODE_ON, SV_TS_OTHER, false) == SV_ICON_GRAY));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_RUNNING, true) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_STARTING, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_NEEDS_LOGIN, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_NEEDS_MACHINE_AUTH, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_STOPPED, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, false) == SV_ICON_YELLOW));
+    assert((sv_icon(SV_MODE_OFF, SV_TS_OTHER, true) == SV_ICON_YELLOW));
 }
 
 void test_sv_client_acl_rules(void) {

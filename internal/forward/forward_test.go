@@ -275,10 +275,11 @@ func TestSmartForwardDirectSSRFAndBadRequests(t *testing.T) {
 		want int
 	}{
 		{"SSRF loopback", "CONNECT 127.0.0.1:443 HTTP/1.1\r\nHost: 127.0.0.1:443\r\n\r\n", 403},
+		{"SSRF loopback non-443", "CONNECT 127.0.0.1:8443 HTTP/1.1\r\nHost: 127.0.0.1:8443\r\n\r\n", 403},
 		{"SSRF RFC1918", "CONNECT 10.0.0.1:443 HTTP/1.1\r\nHost: 10.0.0.1:443\r\n\r\n", 403},
 		{"method not allowed", "GET http://198.51.100.10/ HTTP/1.1\r\nHost: 198.51.100.10\r\n\r\n", 405},
 		{"bad host", "CONNECT :443 HTTP/1.1\r\nHost: :443\r\n\r\n", 400},
-		{"non-443 port", "CONNECT 198.51.100.10:80 HTTP/1.1\r\nHost: 198.51.100.10:80\r\n\r\n", 403},
+		{"invalid port zero", "CONNECT 198.51.100.10:0 HTTP/1.1\r\nHost: 198.51.100.10:0\r\n\r\n", 403},
 	}
 	for _, tc := range cases {
 		c, err := net.Dial("tcp", addr)
@@ -389,5 +390,101 @@ func TestSmartForwardEarlyPipelinedBytes(t *testing.T) {
 		if string(got) != tc.want {
 			t.Fatalf("tunnel=%v pipelined = %q, want %q", tc.tunnel, got, tc.want)
 		}
+	}
+}
+
+func TestSmartForwardNon443Ports(t *testing.T) {
+	directUp := listen(t)
+	go func() {
+		for {
+			c, err := directUp.Accept()
+			if err != nil {
+				return
+			}
+			go func(c net.Conn) {
+				defer c.Close()
+				buf, _ := io.ReadAll(c)
+				io.WriteString(c, "DIRECT8443:"+string(buf))
+			}(c)
+		}
+	}()
+
+	var useTunnel atomic.Bool
+	var tunnelDialCalled atomic.Bool
+	var gotDirectAddr atomic.Value
+
+	addr := startForwarder(t, &Forwarder{
+		Dial: func(ctx context.Context) (net.Conn, error) {
+			tunnelDialCalled.Store(true)
+			return nil, errors.New("tunnel dial should not be called on non-443")
+		},
+		ShouldTunnel: func(net.Addr, string) bool {
+			return useTunnel.Load()
+		},
+		AllowDirectAddr: func(a netip.Addr) bool {
+			return a == netip.MustParseAddr("198.51.100.10")
+		},
+		DirectDial: func(ctx context.Context, network, targetAddr string) (net.Conn, error) {
+			gotDirectAddr.Store(targetAddr)
+			var d net.Dialer
+			return d.DialContext(ctx, network, directUp.Addr().String())
+		},
+	})
+
+	// 1. Tunneled non-443 port must remain blocked with 403.
+	useTunnel.Store(true)
+	c, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "CONNECT 198.51.100.10:8443 HTTP/1.1\r\nHost: 198.51.100.10:8443\r\n\r\n")
+	code := readHTTPStatus(t, bufio.NewReader(c))
+	c.Close()
+	if code != 403 {
+		t.Fatalf("tunneled :8443 status = %d, want 403", code)
+	}
+	if tunnelDialCalled.Load() {
+		t.Fatal("tunnel dial called on non-443 port")
+	}
+
+	// 2. Direct SSRF loopback on non-443 port must remain blocked with 403.
+	useTunnel.Store(false)
+	c, err = net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "CONNECT 127.0.0.1:8443 HTTP/1.1\r\nHost: 127.0.0.1:8443\r\n\r\n")
+	code = readHTTPStatus(t, bufio.NewReader(c))
+	c.Close()
+	if code != 403 {
+		t.Fatalf("SSRF :8443 status = %d, want 403", code)
+	}
+
+	// 3. Direct non-443 port on public IP succeeds and preserves target port.
+	c, err = net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = c.SetDeadline(time.Now().Add(5 * time.Second))
+	io.WriteString(c, "CONNECT 198.51.100.10:8443 HTTP/1.1\r\nHost: 198.51.100.10:8443\r\n\r\n")
+	br := bufio.NewReader(c)
+	if code := readHTTPStatus(t, br); code != 200 {
+		c.Close()
+		t.Fatalf("direct :8443 status = %d, want 200", code)
+	}
+	io.WriteString(c, "hi")
+	_ = c.(*net.TCPConn).CloseWrite()
+	got, err := io.ReadAll(br)
+	c.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if string(got) != "DIRECT8443:hi" {
+		t.Fatalf("direct :8443 body = %q, want DIRECT8443:hi", got)
+	}
+	if da, _ := gotDirectAddr.Load().(string); da != "198.51.100.10:8443" {
+		t.Fatalf("DirectDial addr = %q, want 198.51.100.10:8443", da)
 	}
 }

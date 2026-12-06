@@ -114,8 +114,10 @@ func TestDomainAppMask(t *testing.T) {
 		{"login.onorca.dev.", rules.AppOrca},
 		{"notorca.dev", 0},
 		{"antigravity.google", rules.AppAntigravity},
+		{"antigravity.google.com", rules.AppAntigravity},
 		{"sub.antigravity.google.", rules.AppAntigravity},
 		{"daily-cloudcode-pa.googleapis.com", rules.AppAntigravity},
+		{"daily-cloudcode-pa.sandbox.googleapis.com", rules.AppAntigravity},
 		{"cloudcode-pa.googleapis.com", rules.AppAntigravity},
 		{"aicode.googleapis.com", rules.AppAntigravity},
 		{"businessaicode.googleapis.com", rules.AppAntigravity},
@@ -454,5 +456,118 @@ func TestApplyRestoreGemini(t *testing.T) {
 	afterManual, _ := os.ReadFile(envPath)
 	if string(afterManual) != manual {
 		t.Fatalf("RestoreGemini clobbered manual edit: %q", afterManual)
+	}
+}
+
+func TestApplyRestoreAntigravity(t *testing.T) {
+	// Missing Antigravity root dir does not create dir.
+	dir := t.TempDir()
+	agAppDir := filepath.Join(dir, "Antigravity")
+	agDir := filepath.Join(agAppDir, "User")
+	cfgPath := filepath.Join(agDir, "settings.json")
+	backup := filepath.Join(dir, "backup")
+
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(agAppDir); !os.IsNotExist(err) {
+		t.Fatal("Antigravity root dir created when missing")
+	}
+
+	// Missing settings.json inside existing Antigravity dir -> create & remove on restore.
+	_ = os.MkdirAll(agDir, 0o700)
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err != nil {
+		t.Fatal(err)
+	}
+	got, err := os.ReadFile(cfgPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var obj map[string]any
+	if err := json.Unmarshal(got, &obj); err != nil {
+		t.Fatalf("invalid created settings.json: %v (%q)", err, got)
+	}
+	if obj["http.proxy"] != testProxyURL || obj["http.proxySupport"] != "override" {
+		t.Fatalf("created settings = %#v", obj)
+	}
+	if err := RestoreAntigravity(cfgPath, backup); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(cfgPath); !os.IsNotExist(err) {
+		t.Fatal("created settings.json not removed on restore")
+	}
+
+	// Existing settings.json preserves unrelated keys, restores prior proxy settings, and preserves mode.
+	const orig = "{\n  \"editor.fontSize\": 14,\n  \"http.proxy\": \"http://corp.example:3128\",\n  \"http.proxySupport\": \"on\"\n}\n"
+	_ = os.WriteFile(cfgPath, []byte(orig), 0o640)
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err != nil {
+		t.Fatal(err)
+	}
+	got, _ = os.ReadFile(cfgPath)
+	obj = nil
+	if err := json.Unmarshal(got, &obj); err != nil {
+		t.Fatal(err)
+	}
+	if obj["http.proxy"] != testProxyURL || obj["http.proxySupport"] != "override" || obj["editor.fontSize"] != float64(14) {
+		t.Fatalf("updated settings = %#v", obj)
+	}
+	fi, _ := os.Stat(cfgPath)
+	if fi.Mode().Perm() != 0o640 {
+		t.Fatalf("mode = %v, want 0640", fi.Mode().Perm())
+	}
+	origBak, _ := os.ReadFile(filepath.Join(backup, AntigravityOrigName))
+	if string(origBak) != orig {
+		t.Fatalf("%s = %q", AntigravityOrigName, origBak)
+	}
+
+	// Idempotent second call does not rewrite settings.json.
+	before := bytes.Clone(got)
+	old := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(cfgPath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err != nil {
+		t.Fatal(err)
+	}
+	fi2, _ := os.Stat(cfgPath)
+	after, _ := os.ReadFile(cfgPath)
+	if !bytes.Equal(before, after) || !fi2.ModTime().Equal(old) {
+		t.Fatal("second ApplyAntigravity rewrote settings.json")
+	}
+
+	// Restore brings back exact original bytes.
+	if err := RestoreAntigravity(cfgPath, backup); err != nil {
+		t.Fatal(err)
+	}
+	restored, _ := os.ReadFile(cfgPath)
+	if string(restored) != orig {
+		t.Fatalf("restored settings.json = %q, want %q", restored, orig)
+	}
+
+	// Manual edit guard: if user changed http.proxy, RestoreAntigravity leaves it untouched.
+	_ = os.WriteFile(cfgPath, []byte("{\"editor.fontSize\": 14}\n"), 0o600)
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err != nil {
+		t.Fatal(err)
+	}
+	const manual = "{\"editor.fontSize\": 14, \"http.proxy\": \"http://manual:9999\", \"http.proxySupport\": \"override\"}\n"
+	_ = os.WriteFile(cfgPath, []byte(manual), 0o600)
+	if err := RestoreAntigravity(cfgPath, backup); err != nil {
+		t.Fatal(err)
+	}
+	afterManual, _ := os.ReadFile(cfgPath)
+	if string(afterManual) != manual {
+		t.Fatalf("RestoreAntigravity clobbered manual edit: %q", afterManual)
+	}
+
+	// Invalid JSON leaves file untouched and returns an error.
+	_ = os.RemoveAll(backup)
+	const broken = "{broken json"
+	_ = os.WriteFile(cfgPath, []byte(broken), 0o600)
+	if err := ApplyAntigravity(cfgPath, testProxyURL, backup); err == nil {
+		t.Fatal("expected error on invalid JSON settings.json")
+	}
+	afterBroken, _ := os.ReadFile(cfgPath)
+	if string(afterBroken) != broken {
+		t.Fatalf("invalid JSON clobbered: %q", afterBroken)
 	}
 }
