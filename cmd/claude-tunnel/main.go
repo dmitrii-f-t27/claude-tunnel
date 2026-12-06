@@ -43,7 +43,7 @@ import (
 
 // Set by scripts/build.sh / scripts/build-windows.sh through -ldflags -X.
 var (
-	version                = "0.14.1"
+	version                = "0.14.2"
 	buildDate              = "dev"
 	embeddedServerAddr     = ""
 	embeddedBridges        = ""

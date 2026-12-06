@@ -51,6 +51,7 @@ type Paths struct {
 	CodexConfig         string // ~/.codex/config.toml (optional)
 	GeminiEnv           string // ~/.gemini/.env (optional)
 	AntigravitySettings string // Antigravity User/settings.json (optional)
+	ZshEnv              string // ~/.zshenv (macOS, optional)
 	StateDir            string // client state dir; also holds the root scripts while they run
 	BackupDir      string // StateDir/backup
 	Installed      string // StateDir/installed.json

@@ -17,7 +17,7 @@ archived as `TernaraTunnel-<version>-windows-x64.zip`):
 
 ## Fail-closed design
 
-- Claude Code gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.claude/settings.json`. When `~/.codex` or `~/.gemini` already exist, Codex CLI gets `respect_system_proxy = true` in `~/.codex/config.toml` (`[features]`) and Gemini CLI gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.gemini/.env` according to their menu checkboxes; «Выключить» / `-uninstall` restores all modified configs.
+- Claude Code gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.claude/settings.json`. When `~/.codex` or `~/.gemini` already exist, Codex CLI gets `respect_system_proxy = true` in `~/.codex/config.toml` (`[features]`) and Gemini CLI gets `HTTPS_PROXY=http://127.0.0.1:17890` in `~/.gemini/.env` according to their menu checkboxes. For Antigravity / Orca (`agy` and its helper processes), when `Antigravity` is enabled the client also manages reversible user-level `HTTPS_PROXY` and `NO_PROXY` (`~/.zshenv` fenced block + `launchctl setenv` on macOS, `HKCU\Environment` on Windows) alongside Antigravity `User/settings.json` (when present); «Выключить» / `-uninstall` restores all modified configs and environment variables.
 - Every network service gets the PAC file. Claude hosts (`claude.ai`, `claude.com`,
   `anthropic.com`) and Orca hosts (`orca.dev`, `onorca.dev`, including subdomains) get only
   `PROXY 127.0.0.1:17890`, with no `DIRECT` fallback: when the tunnel is down they fail
@@ -100,9 +100,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.14.1 bash scripts/build.sh
+VERSION=0.14.2 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.14.1 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.14.2 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/TernaraTunnel-<version>.dmg`) comes only from an
@@ -110,10 +110,10 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address, bridge config or a host list.
 
 ```
-NO_SEED=1 VERSION=0.14.1 bash scripts/build.sh
+NO_SEED=1 VERSION=0.14.2 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.1.dmg
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.2.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):

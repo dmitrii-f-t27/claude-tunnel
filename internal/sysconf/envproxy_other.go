@@ -1,17 +1,22 @@
-//go:build !windows
+//go:build !darwin && !windows
 
 package sysconf
 
-// ApplyEnvProxy is a no-op outside Windows; macOS desktop Antigravity reads
-// User/settings.json and system PAC.
-func ApplyEnvProxy(proxyURL, backupDir string) error {
+// ApplyEnvProxy is a no-op outside macOS and Windows.
+func ApplyEnvProxy(r Runner, p Paths, proxyURL string) error {
+	_ = r
 	_ = proxyURL
-	_ = backupDir
+	if p.ServerStateDir != "" && exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
 	return nil
 }
 
-// RestoreEnvProxy is a no-op outside Windows.
-func RestoreEnvProxy(backupDir string) error {
-	_ = backupDir
+// RestoreEnvProxy is a no-op outside macOS and Windows.
+func RestoreEnvProxy(r Runner, p Paths) error {
+	_ = r
+	if p.ServerStateDir != "" && exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
 	return nil
 }

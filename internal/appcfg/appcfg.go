@@ -159,6 +159,8 @@ var (
 		"cloudcode-pa.googleapis.com",
 		"aicode.googleapis.com",
 		"businessaicode.googleapis.com",
+		"autopush-aicode.sandbox.googleapis.com",
+		"aiplatform.googleapis.com",
 	}
 	codexDomains = []string{
 		"codex-cloud-backend.chatgpt.com",

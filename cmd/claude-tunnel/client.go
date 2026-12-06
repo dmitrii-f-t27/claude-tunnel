@@ -357,19 +357,22 @@ func (c *client) syncAppConfigsLocked(mask uint32) {
 	}
 	if c.paths.AntigravitySettings != "" {
 		if mask&rules.AppAntigravity != 0 {
-			if err = appcfg.ApplyAntigravity(c.paths.AntigravitySettings, config.ClientProxyURL, c.paths.BackupDir); err != nil && c.logger != nil {
-				c.logger.Printf("client: sync antigravity config: %v", err)
-			}
-			if err = sysconf.ApplyEnvProxy(config.ClientProxyURL, c.paths.BackupDir); err != nil && c.logger != nil {
-				c.logger.Printf("client: sync antigravity env proxy: %v", err)
-			}
+			err = appcfg.ApplyAntigravity(c.paths.AntigravitySettings, config.ClientProxyURL, c.paths.BackupDir)
 		} else {
-			if err = appcfg.RestoreAntigravity(c.paths.AntigravitySettings, c.paths.BackupDir); err != nil && c.logger != nil {
-				c.logger.Printf("client: sync antigravity config: %v", err)
-			}
-			if err = sysconf.RestoreEnvProxy(c.paths.BackupDir); err != nil && c.logger != nil {
-				c.logger.Printf("client: sync antigravity env proxy: %v", err)
-			}
+			err = appcfg.RestoreAntigravity(c.paths.AntigravitySettings, c.paths.BackupDir)
+		}
+		if err != nil && c.logger != nil {
+			c.logger.Printf("client: sync antigravity config: %v", err)
+		}
+	}
+	if c.paths.BackupDir != "" {
+		if mask&rules.AppAntigravity != 0 {
+			err = sysconf.ApplyEnvProxy(c.runner, c.paths, config.ClientProxyURL)
+		} else {
+			err = sysconf.RestoreEnvProxy(c.runner, c.paths)
+		}
+		if err != nil && c.logger != nil {
+			c.logger.Printf("client: sync antigravity env proxy: %v", err)
 		}
 	}
 }

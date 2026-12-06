@@ -223,6 +223,28 @@ func isSelfVersionedName(s string) bool {
 		strings.HasPrefix(s, "ternaratunnel-")
 }
 
+func containsBinAgy(cmdLower string) bool {
+	const needle = "/bin/agy"
+	for i := 0; i < len(cmdLower); {
+		idx := strings.Index(cmdLower[i:], needle)
+		if idx < 0 {
+			return false
+		}
+		after := cmdLower[i+idx+len(needle):]
+		if after == "" || after[0] == ' ' || after[0] == '\t' || after[0] == '"' || after[0] == '\'' {
+			return true
+		}
+		if strings.HasPrefix(after, ".exe") {
+			rest := after[len(".exe"):]
+			if rest == "" || rest[0] == ' ' || rest[0] == '\t' || rest[0] == '"' || rest[0] == '\'' {
+				return true
+			}
+		}
+		i += idx + len(needle)
+	}
+	return false
+}
+
 func isAntigravityLangServer(base, procLower, cmdLower string) bool {
 	for _, s := range []string{base, procLower} {
 		if strings.HasPrefix(s, "language_server_windows") ||
@@ -296,6 +318,8 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 	}
 	if strings.Contains(cmdLower, "/antigravity.app/") || strings.Contains(cmdLower, "/antigravity/") ||
 		base == "agy" || base == "antigravity" ||
+		procLower == "agy" || procLower == "antigravity" || strings.HasPrefix(procLower, "antigravity ") ||
+		containsBinAgy(cmdLower) ||
 		isAntigravityLangServer(base, procLower, cmdLower) {
 		return rules.ProcAntigravity
 	}

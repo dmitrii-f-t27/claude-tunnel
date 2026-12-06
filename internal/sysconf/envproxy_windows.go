@@ -5,6 +5,7 @@ package sysconf
 import (
 	"errors"
 	"runtime"
+	"testing"
 	"unsafe"
 
 	"golang.org/x/sys/windows"
@@ -92,13 +93,27 @@ func (hkcuEnvStore) broadcast() {
 
 // ApplyEnvProxy sets HTTPS_PROXY and merges NO_PROXY in HKCU\Environment so
 // Antigravity desktop and its language_server helper pick up the local proxy,
-// saving prior registry state to backupDir for reversible RestoreEnvProxy.
-func ApplyEnvProxy(proxyURL, backupDir string) error {
-	return applyEnvProxyWith(hkcuEnvStore{}, proxyURL, backupDir)
+// saving prior registry state to p.BackupDir for reversible RestoreEnvProxy.
+func ApplyEnvProxy(r Runner, p Paths, proxyURL string) error {
+	_ = r
+	if testing.Testing() {
+		return errUnderTest
+	}
+	if p.ServerStateDir != "" && exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
+	return applyEnvProxyWith(hkcuEnvStore{}, proxyURL, p.BackupDir)
 }
 
 // RestoreEnvProxy reverts HKCU\Environment HTTPS_PROXY and NO_PROXY saved by
 // ApplyEnvProxy when they still match our managed values.
-func RestoreEnvProxy(backupDir string) error {
-	return restoreEnvProxyWith(hkcuEnvStore{}, backupDir)
+func RestoreEnvProxy(r Runner, p Paths) error {
+	_ = r
+	if testing.Testing() {
+		return errUnderTest
+	}
+	if p.ServerStateDir != "" && exists(p.ServerStateDir) {
+		return ErrServerMachine
+	}
+	return restoreEnvProxyWith(hkcuEnvStore{}, p.BackupDir)
 }

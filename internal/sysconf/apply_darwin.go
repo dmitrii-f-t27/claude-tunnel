@@ -41,6 +41,7 @@ func RealPaths(stateDir string) (Paths, error) {
 		CodexConfig:         config.CodexConfigPath(home),
 		GeminiEnv:           config.GeminiEnvPath(home),
 		AntigravitySettings: config.AntigravitySettingsPath(home),
+		ZshEnv:              config.ZshEnvPath(home),
 		StateDir:            stateDir,
 		BackupDir:      filepath.Join(stateDir, "backup"),
 		Installed:      filepath.Join(stateDir, "installed.json"),
@@ -66,6 +67,7 @@ func (p Paths) check() error {
 		"CodexConfig":         p.CodexConfig,
 		"GeminiEnv":           p.GeminiEnv,
 		"AntigravitySettings": p.AntigravitySettings,
+		"ZshEnv":              p.ZshEnv,
 	} {
 		if v != "" && !filepath.IsAbs(v) {
 			return fmt.Errorf("sysconf: path %s is not absolute: %q", name, v)
@@ -244,7 +246,7 @@ func Undo(r Runner, p Paths) error {
 			return err
 		}
 	}
-	if err := RestoreEnvProxy(p.BackupDir); err != nil {
+	if err := RestoreEnvProxy(r, p); err != nil {
 		return err
 	}
 	for _, f := range []string{p.AgentPlist, p.Installed, proxiesPath} {

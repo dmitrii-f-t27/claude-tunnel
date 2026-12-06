@@ -9,6 +9,7 @@ import (
 	"net/netip"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -1112,6 +1113,37 @@ func TestReportInput(t *testing.T) {
 	}
 }
 
+type fakeEnvRunner struct {
+	mu  sync.Mutex
+	env map[string]string
+}
+
+func (f *fakeEnvRunner) Run(name string, args ...string) ([]byte, error) {
+	if name != "/bin/launchctl" {
+		return nil, fmt.Errorf("unexpected command %s %v", name, args)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if f.env == nil {
+		f.env = make(map[string]string)
+	}
+	if len(args) == 2 && args[0] == "getenv" {
+		if v, ok := f.env[args[1]]; ok && v != "" {
+			return []byte(v + "\n"), nil
+		}
+		return nil, nil
+	}
+	if len(args) == 3 && args[0] == "setenv" {
+		f.env[args[1]] = args[2]
+		return nil, nil
+	}
+	if len(args) == 2 && args[0] == "unsetenv" {
+		delete(f.env, args[1])
+		return nil, nil
+	}
+	return nil, fmt.Errorf("unexpected launchctl args %v", args)
+}
+
 func TestClientToggleApp(t *testing.T) {
 	tmp := t.TempDir()
 	stateDir := filepath.Join(tmp, "state")
@@ -1148,18 +1180,23 @@ func TestClientToggleApp(t *testing.T) {
 	}
 
 	h := newFakeHandle()
+	envRunner := &fakeEnvRunner{env: make(map[string]string)}
+	zshEnv := filepath.Join(home, ".zshenv")
 	c := &client{
 		allowed:  true,
 		appsPath: appsPath,
 		mask:     rules.AppDefault,
 		h:        h,
+		runner:   envRunner,
 		paths: sysconf.Paths{
 			Settings:            claudeSettings,
 			CodexConfig:         codexCfg,
 			GeminiEnv:           geminiEnv,
 			AntigravitySettings: agCfg,
+			ZshEnv:              zshEnv,
 			BackupDir:           filepath.Join(stateDir, "backup"),
 			Installed:           installedPath,
+			ServerStateDir:      filepath.Join(home, "Library", "Application Support", "ClaudeTunnelServer"),
 		},
 	}
 	c.syncAppConfigs(c.currentMask())
@@ -1174,8 +1211,16 @@ func TestClientToggleApp(t *testing.T) {
 	if b, err := os.ReadFile(agCfg); err != nil || !strings.Contains(string(b), config.ClientProxyURL) || !strings.Contains(string(b), `"override"`) {
 		t.Fatalf("antigravity not enabled on sync: %v\n%s", err, b)
 	}
+	if runtime.GOOS == "darwin" {
+		if b, err := os.ReadFile(zshEnv); err != nil || !strings.Contains(string(b), config.ClientProxyURL) {
+			t.Fatalf("zshenv not enabled on sync: %v\n%s", err, b)
+		}
+		if envRunner.env["HTTPS_PROXY"] != config.ClientProxyURL {
+			t.Fatalf("launchctl HTTPS_PROXY not set on sync: %+v", envRunner.env)
+		}
+	}
 
-	// Toggle Antigravity OFF -> removes http.proxy and restores settings.json.
+	// Toggle Antigravity OFF -> removes http.proxy and restores settings.json + env proxy.
 	c.toggleApp(togAntigravity)
 	wantMask := rules.AppDefault &^ rules.AppAntigravity
 	if got := c.currentMask(); got != wantMask {
@@ -1184,9 +1229,25 @@ func TestClientToggleApp(t *testing.T) {
 	if b, _ := os.ReadFile(agCfg); strings.Contains(string(b), "http.proxy") || !strings.Contains(string(b), "editor.fontSize") {
 		t.Fatalf("antigravity config not restored after toggle off:\n%s", b)
 	}
+	if runtime.GOOS == "darwin" {
+		if _, err := os.Stat(zshEnv); !os.IsNotExist(err) {
+			t.Fatalf("zshenv not removed after antigravity off: %v", err)
+		}
+		if len(envRunner.env) != 0 {
+			t.Fatalf("launchctl env not cleared after antigravity off: %+v", envRunner.env)
+		}
+	}
 	c.toggleApp(togAntigravity)
 	if b, _ := os.ReadFile(agCfg); !strings.Contains(string(b), config.ClientProxyURL) {
 		t.Fatalf("antigravity config not re-applied after toggle on:\n%s", b)
+	}
+	if runtime.GOOS == "darwin" {
+		if b, err := os.ReadFile(zshEnv); err != nil || !strings.Contains(string(b), config.ClientProxyURL) {
+			t.Fatalf("zshenv not re-applied after toggle on: %v\n%s", err, b)
+		}
+		if envRunner.env["HTTPS_PROXY"] != config.ClientProxyURL {
+			t.Fatalf("launchctl HTTPS_PROXY not re-applied after toggle on: %+v", envRunner.env)
+		}
 	}
 
 	// Toggle Chrome ON.

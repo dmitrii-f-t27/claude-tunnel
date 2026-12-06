@@ -128,3 +128,12 @@ func AntigravitySettingsPath(home string) string {
 	}
 	return filepath.Join(home, "Library", "Application Support", "Antigravity", "User", "settings.json")
 }
+
+// ZshEnvPath is the user's zsh environment file under home on Unix/macOS,
+// or empty on Windows.
+func ZshEnvPath(home string) string {
+	if runtime.GOOS == "windows" {
+		return ""
+	}
+	return filepath.Join(home, ".zshenv")
+}

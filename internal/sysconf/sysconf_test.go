@@ -285,6 +285,7 @@ type fakeRunner struct {
 	scripts  []string
 	services string
 	proxies  map[string]string
+	env      map[string]string
 	adminErr error
 }
 
@@ -319,6 +320,24 @@ func (f *fakeRunner) Run(name string, args ...string) ([]byte, error) {
 			f.scripts = append(f.scripts, string(data))
 			return nil, f.adminErr
 		}
+	case launchctlBin:
+		if f.env == nil {
+			f.env = make(map[string]string)
+		}
+		if len(args) == 2 && args[0] == "getenv" {
+			if v, ok := f.env[args[1]]; ok && v != "" {
+				return []byte(v + "\n"), nil
+			}
+			return nil, nil
+		}
+		if len(args) == 3 && args[0] == "setenv" {
+			f.env[args[1]] = args[2]
+			return nil, nil
+		}
+		if len(args) == 2 && args[0] == "unsetenv" {
+			delete(f.env, args[1])
+			return nil, nil
+		}
 	}
 	f.t.Errorf("unexpected command %s %q", name, args)
 	return nil, errors.New("unexpected command")
@@ -332,6 +351,7 @@ func testPaths(t *testing.T) (Paths, string) {
 	state := filepath.Join(home, "Library", "Application Support", "ClaudeTunnel")
 	p := Paths{
 		Settings:       filepath.Join(home, ".claude", "settings.json"),
+		ZshEnv:         filepath.Join(home, ".zshenv"),
 		StateDir:       state,
 		BackupDir:      filepath.Join(state, "backup"),
 		Installed:      filepath.Join(state, "installed.json"),
@@ -359,6 +379,7 @@ func newFake(t *testing.T) *fakeRunner {
 			"USB 10/100 LAN": "URL: http://corp/proxy.pac\nEnabled: Yes\n",
 			`Bob's "Net"`:    "URL: http://old/x.pac\nEnabled: No\n",
 		},
+		env: make(map[string]string),
 	}
 }
 
@@ -603,6 +624,11 @@ func TestPathsMustBeAbsolute(t *testing.T) {
 	if err := Undo(f, p4); err == nil {
 		t.Fatal("relative AntigravitySettings accepted")
 	}
+	p5, _ := testPaths(t)
+	p5.ZshEnv = "relative/.zshenv"
+	if err := Undo(f, p5); err == nil {
+		t.Fatal("relative ZshEnv accepted")
+	}
 }
 
 type fakeEnvEntry struct {
@@ -746,11 +772,17 @@ func TestUndoRestoresAntigravity(t *testing.T) {
 	if err := appcfg.ApplyAntigravity(p.AntigravitySettings, config.ClientProxyURL, p.BackupDir); err != nil {
 		t.Fatal(err)
 	}
-	if err := ApplyEnvProxy(config.ClientProxyURL, p.BackupDir); err != nil {
+	if err := ApplyEnvProxy(f, p, config.ClientProxyURL); err != nil {
 		t.Fatal(err)
 	}
 	if err := Undo(f, p); err != nil {
 		t.Fatalf("Undo: %v", err)
+	}
+	if _, err := os.Stat(p.ZshEnv); !os.IsNotExist(err) {
+		t.Fatalf("ZshEnv left after Undo: %v", err)
+	}
+	if len(f.env) != 0 {
+		t.Fatalf("launchctl env left after Undo: %+v", f.env)
 	}
 	gotAG, _ := os.ReadFile(p.AntigravitySettings)
 	var obj map[string]any
@@ -993,5 +1025,212 @@ func TestReapplyPreservesBackup(t *testing.T) {
 	agent, err := os.ReadFile(p.AgentPlist)
 	if err != nil || string(agent) != AgentPlist(config.ClientAgentLabel, p.Exe, nil) {
 		t.Fatalf("Reapply did not update AgentPlist: %v\n%s", err, agent)
+	}
+}
+
+func TestDarwinEnvProxy(t *testing.T) {
+	// 1. Fresh missing .zshenv -> creates 0600 file, sets launchctl, idempotent repeat, clean restore.
+	p, _ := testPaths(t)
+	f := newFake(t)
+	if err := applyDarwinEnvProxy(f, p, config.ClientProxyURL); err != nil {
+		t.Fatalf("fresh applyDarwinEnvProxy: %v", err)
+	}
+	fi, err := os.Stat(p.ZshEnv)
+	if err != nil {
+		t.Fatalf("stat .zshenv: %v", err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Fatalf(".zshenv perm = %v, want 0600", fi.Mode().Perm())
+	}
+	raw, err := os.ReadFile(p.ZshEnv)
+	if err != nil {
+		t.Fatal(err)
+	}
+	wantFresh := zshenvFenceBegin + "\n" +
+		`export HTTPS_PROXY="http://127.0.0.1:17890"` + "\n" +
+		`export NO_PROXY="localhost,127.0.0.1,::1,.local"` + "\n" +
+		zshenvFenceEnd + "\n"
+	if string(raw) != wantFresh {
+		t.Fatalf("fresh .zshenv:\ngot:\n%q\nwant:\n%q", string(raw), wantFresh)
+	}
+	if f.env[envHTTPSProxy] != config.ClientProxyURL || f.env[envNoProxy] != "localhost,127.0.0.1,::1,.local" {
+		t.Fatalf("launchctl env after apply: %+v", f.env)
+	}
+	if _, err := os.Stat(filepath.Join(p.BackupDir, darwinZshEnvOrigName)); !os.IsNotExist(err) {
+		t.Fatal("zshenv.orig created when .zshenv did not exist")
+	}
+
+	// Idempotent second call: no setenv and no file rewrite.
+	oldTime := time.Now().Add(-2 * time.Second).Truncate(time.Second)
+	if err := os.Chtimes(p.ZshEnv, oldTime, oldTime); err != nil {
+		t.Fatal(err)
+	}
+	callsBefore := len(f.calls)
+	if err := applyDarwinEnvProxy(f, p, config.ClientProxyURL); err != nil {
+		t.Fatalf("idempotent applyDarwinEnvProxy: %v", err)
+	}
+	for _, c := range f.calls[callsBefore:] {
+		if len(c) > 1 && c[1] == "setenv" {
+			t.Fatalf("idempotent apply ran setenv: %q", c)
+		}
+	}
+	if fi2, err := os.Stat(p.ZshEnv); err != nil || !fi2.ModTime().Equal(oldTime) {
+		t.Fatalf("idempotent apply rewrote .zshenv")
+	}
+
+	// Restore removes newly created .zshenv, unsets launchctl vars, removes backup.
+	if err := restoreDarwinEnvProxy(f, p); err != nil {
+		t.Fatalf("restoreDarwinEnvProxy: %v", err)
+	}
+	if _, err := os.Stat(p.ZshEnv); !os.IsNotExist(err) {
+		t.Fatalf(".zshenv still exists after restore: %v", err)
+	}
+	if len(f.env) != 0 {
+		t.Fatalf("launchctl env not cleared: %+v", f.env)
+	}
+	if _, err := os.Stat(filepath.Join(p.BackupDir, darwinEnvProxyBackupName)); !os.IsNotExist(err) {
+		t.Fatal("darwin_env_proxy.json left after restore")
+	}
+
+	// 2. Existing .zshenv via symlink with user lines, literal & $-expansion NO_PROXY, and 0640 mode.
+	p2, tmp2 := testPaths(t)
+	f2 := newFake(t)
+	realZsh := filepath.Join(tmp2, "dotfiles", "zshenv")
+	if err := os.MkdirAll(filepath.Dir(realZsh), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	const userZsh = "export PATH=\"/opt/homebrew/bin:$PATH\"\nexport NO_PROXY=\"10.0.0.0/8,corp.local\"\nexport NO_PROXY=\"$NO_PROXY,ignored.local\"\n"
+	if err := os.WriteFile(realZsh, []byte(userZsh), 0o640); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(p2.ZshEnv), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(realZsh, p2.ZshEnv); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyDarwinEnvProxy(f2, p2, config.ClientProxyURL); err != nil {
+		t.Fatalf("symlink applyDarwinEnvProxy: %v", err)
+	}
+	lfi, err := os.Lstat(p2.ZshEnv)
+	if err != nil || lfi.Mode()&os.ModeSymlink == 0 {
+		t.Fatalf(".zshenv symlink was replaced instead of preserved: %v", err)
+	}
+	tfi, err := os.Stat(realZsh)
+	if err != nil || tfi.Mode().Perm() != 0o640 {
+		t.Fatalf("target perm = %v, want 0640", tfi.Mode().Perm())
+	}
+	gotTarget, _ := os.ReadFile(realZsh)
+	wantTarget := userZsh + "\n" +
+		zshenvFenceBegin + "\n" +
+		`export HTTPS_PROXY="http://127.0.0.1:17890"` + "\n" +
+		`export NO_PROXY="10.0.0.0/8,corp.local,localhost,127.0.0.1,::1,.local"` + "\n" +
+		zshenvFenceEnd + "\n"
+	if string(gotTarget) != wantTarget {
+		t.Fatalf("symlink target:\ngot:\n%q\nwant:\n%q", string(gotTarget), wantTarget)
+	}
+	if origBak, err := os.ReadFile(filepath.Join(p2.BackupDir, darwinZshEnvOrigName)); err != nil || string(origBak) != userZsh {
+		t.Fatalf("zshenv.orig = %q, err=%v", origBak, err)
+	}
+	if err := restoreDarwinEnvProxy(f2, p2); err != nil {
+		t.Fatalf("symlink restoreDarwinEnvProxy: %v", err)
+	}
+	restoredTarget, _ := os.ReadFile(realZsh)
+	if string(restoredTarget) != userZsh {
+		t.Fatalf("restored target = %q, want %q", string(restoredTarget), userZsh)
+	}
+	if tfi2, err := os.Stat(realZsh); err != nil || tfi2.Mode().Perm() != 0o640 {
+		t.Fatalf("restored perm = %v, want 0640", tfi2.Mode().Perm())
+	}
+	if _, err := os.Stat(filepath.Join(p2.BackupDir, darwinZshEnvOrigName)); !os.IsNotExist(err) {
+		t.Fatal("zshenv.orig left after restore")
+	}
+
+	// 3. Reboot recovery: pre-existing launchctl env preserved in backup across simulated reboot.
+	p3, _ := testPaths(t)
+	f3 := newFake(t)
+	f3.env[envHTTPSProxy] = "http://corp:3128"
+	f3.env[envNoProxy] = "10.0.0.0/8"
+	if err := os.MkdirAll(filepath.Dir(p3.ZshEnv), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p3.ZshEnv, []byte("# user comment\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := applyDarwinEnvProxy(f3, p3, config.ClientProxyURL); err != nil {
+		t.Fatalf("reboot test first apply: %v", err)
+	}
+	// Simulate reboot: launchctl session env wiped while disk files + backup remain.
+	f3.env = make(map[string]string)
+	if err := applyDarwinEnvProxy(f3, p3, config.ClientProxyURL); err != nil {
+		t.Fatalf("reboot recovery apply: %v", err)
+	}
+	if f3.env[envHTTPSProxy] != config.ClientProxyURL || f3.env[envNoProxy] != "10.0.0.0/8,localhost,127.0.0.1,::1,.local" {
+		t.Fatalf("after reboot recovery env = %+v", f3.env)
+	}
+	if err := restoreDarwinEnvProxy(f3, p3); err != nil {
+		t.Fatalf("restore after reboot recovery: %v", err)
+	}
+	if f3.env[envHTTPSProxy] != "http://corp:3128" || f3.env[envNoProxy] != "10.0.0.0/8" {
+		t.Fatalf("original launchctl env not restored after reboot recovery: %+v", f3.env)
+	}
+	gotUser, _ := os.ReadFile(p3.ZshEnv)
+	if string(gotUser) != "# user comment\n" {
+		t.Fatalf(".zshenv after restore = %q", string(gotUser))
+	}
+
+	// 4. Manual launchctl edit guard: edited HTTPS_PROXY is preserved while NO_PROXY is reverted.
+	p4, _ := testPaths(t)
+	f4 := newFake(t)
+	if err := applyDarwinEnvProxy(f4, p4, config.ClientProxyURL); err != nil {
+		t.Fatal(err)
+	}
+	f4.env[envHTTPSProxy] = "http://manual:9999"
+	if err := restoreDarwinEnvProxy(f4, p4); err != nil {
+		t.Fatal(err)
+	}
+	if f4.env[envHTTPSProxy] != "http://manual:9999" {
+		t.Fatalf("restore clobbered manual HTTPS_PROXY: %+v", f4.env)
+	}
+	if _, ok := f4.env[envNoProxy]; ok {
+		t.Fatalf("NO_PROXY should have been unset: %+v", f4.env)
+	}
+
+	// 5. Server machine guard refuses before any file I/O or command.
+	p5, _ := testPaths(t)
+	if err := os.MkdirAll(p5.ServerStateDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	f5 := newFake(t)
+	if err := applyDarwinEnvProxy(f5, p5, config.ClientProxyURL); !errors.Is(err, ErrServerMachine) {
+		t.Fatalf("apply on server = %v, want ErrServerMachine", err)
+	}
+	if err := restoreDarwinEnvProxy(f5, p5); !errors.Is(err, ErrServerMachine) {
+		t.Fatalf("restore on server = %v, want ErrServerMachine", err)
+	}
+	if len(f5.calls) != 0 {
+		t.Fatalf("server guard ran commands: %q", f5.calls)
+	}
+
+	// 6. Under-test guard refuses real home ~/.zshenv and real backup dir.
+	if realHome, err := os.UserHomeDir(); err == nil && realHome != "" {
+		f6 := newFake(t)
+		pRealZsh, _ := testPaths(t)
+		pRealZsh.ZshEnv = filepath.Join(realHome, ".zshenv")
+		if err := applyDarwinEnvProxy(f6, pRealZsh, config.ClientProxyURL); !errors.Is(err, errUnderTest) {
+			t.Fatalf("apply on real ~/.zshenv = %v, want errUnderTest", err)
+		}
+		if err := restoreDarwinEnvProxy(f6, pRealZsh); !errors.Is(err, errUnderTest) {
+			t.Fatalf("restore on real ~/.zshenv = %v, want errUnderTest", err)
+		}
+
+		pRealBak, _ := testPaths(t)
+		pRealBak.BackupDir = filepath.Join(config.ClientStateDir(realHome), "backup")
+		if err := applyDarwinEnvProxy(f6, pRealBak, config.ClientProxyURL); !errors.Is(err, errUnderTest) {
+			t.Fatalf("apply on real BackupDir = %v, want errUnderTest", err)
+		}
+		if len(f6.calls) != 0 {
+			t.Fatalf("real-home guard ran commands: %q", f6.calls)
+		}
 	}
 }
