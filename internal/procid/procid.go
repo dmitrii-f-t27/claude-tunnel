@@ -278,11 +278,7 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 		strings.Contains(cmdLower, "/claude tunnel.app/") {
 		return rules.ProcSelf
 	}
-	if strings.Contains(cmdLower, "/google chrome.app/") || procName == "Google Chrome" ||
-		strings.Contains(cmdLower, "/google/chrome/") || base == "chrome" {
-		return rules.ProcChrome
-	}
-	// Exclude Tor Browser and Mullvad Browser before Firefox so they never match ProcFirefox.
+	// Exclude Tor Browser and Mullvad Browser before browser rules so they never match ProcFirefox.
 	if strings.Contains(cmdLower, "tor browser") || strings.Contains(cmdLower, "torbrowser") ||
 		strings.Contains(cmdLower, "mullvad browser") || strings.Contains(procLower, "tor browser") ||
 		strings.Contains(procLower, "mullvad browser") {
@@ -294,10 +290,18 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 		return rules.ProcComet
 	}
 	hasBrowserClaw := strings.Contains(cmdLower, "/browserclaw.app/") || strings.Contains(cmdLower, "/browserclaw/") ||
-		base == "browserclaw" || procLower == "browserclaw"
-	hasBrowserOSNeo := strings.Contains(cmdLower, "/browseros neo.app/") || strings.Contains(cmdLower, "browseros neo") ||
-		strings.Contains(cmdLower, "browseros-neo") || base == "browseros neo" || base == "browseros-neo" ||
-		procLower == "browseros neo" || strings.HasPrefix(procLower, "browseros neo")
+		base == "browserclaw" || procLower == "browserclaw" ||
+		strings.HasPrefix(base, "browseros-claw") || strings.HasPrefix(procLower, "browseros-claw")
+	hasBrowserOSNeo := strings.Contains(cmdLower, "/browseros neo.app/") ||
+		strings.Contains(cmdLower, "browseros neo") ||
+		strings.Contains(cmdLower, "browseros-neo") ||
+		strings.Contains(cmdLower, "browseros_neo") ||
+		strings.Contains(cmdLower, "/browserclaw/application/") ||
+		strings.Contains(cmdLower, "/appdata/local/browserclaw/") ||
+		base == "browseros neo" || base == "browseros-neo" || base == "browseros_neo" ||
+		procLower == "browseros neo" || procLower == "browseros-neo" || procLower == "browseros_neo" ||
+		strings.HasPrefix(procLower, "browseros neo") || strings.HasPrefix(procLower, "browseros-neo") || strings.HasPrefix(procLower, "browseros_neo") ||
+		strings.HasPrefix(base, "browseros-claw") || strings.HasPrefix(procLower, "browseros-claw")
 	if hasBrowserClaw && hasBrowserOSNeo {
 		return rules.ProcBrowserClawNeo
 	}
@@ -310,6 +314,10 @@ func ClassifyProcess(procName, cmdline string) uint32 {
 	if strings.Contains(cmdLower, "/browseros.app/") || strings.Contains(cmdLower, "/browseros/") ||
 		base == "browseros" || procLower == "browseros" || strings.HasPrefix(procLower, "browseros helper") {
 		return rules.ProcBrowserOS
+	}
+	if strings.Contains(cmdLower, "/google chrome.app/") || procName == "Google Chrome" ||
+		strings.Contains(cmdLower, "/google/chrome/") || base == "chrome" {
+		return rules.ProcChrome
 	}
 	if strings.Contains(cmdLower, "/firefox.app/") || strings.Contains(cmdLower, "/firefox developer edition.app/") ||
 		strings.Contains(cmdLower, "/firefox nightly.app/") || strings.Contains(cmdLower, "/mozilla firefox/") ||

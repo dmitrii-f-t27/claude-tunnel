@@ -100,9 +100,9 @@ T27C=/path/to/t27c bash scripts/gen-rules.sh --check   # compare only
 Bundles and the client zip (`build/`):
 
 ```
-VERSION=0.14.2 bash scripts/build.sh
+VERSION=0.14.3 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
-NO_SEED=1 VERSION=0.14.2 bash scripts/build-windows.sh
+NO_SEED=1 VERSION=0.14.3 bash scripts/build-windows.sh
 ```
 
 The disk image with both programs (`build/TernaraTunnel-<version>.dmg`) comes only from an
@@ -110,10 +110,10 @@ unseeded build: `NO_SEED=1` skips every file of `build/seed/`, and `make-dmg.sh`
 bundle that holds a node state, a server address, bridge config or a host list.
 
 ```
-NO_SEED=1 VERSION=0.14.2 bash scripts/build.sh
+NO_SEED=1 VERSION=0.14.3 bash scripts/build.sh
 bash scripts/verify-bundle.sh --unseeded --zip
 bash scripts/make-dmg.sh
-bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.2.dmg
+bash scripts/make-dmg.sh --verify build/TernaraTunnel-0.14.3.dmg
 ```
 
 Cross-compile check for Windows (no CGO required):

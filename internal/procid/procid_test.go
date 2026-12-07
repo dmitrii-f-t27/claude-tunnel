@@ -121,6 +121,14 @@ func TestClassifyProcess(t *testing.T) {
 		{"mac browseros neo truncated", "BrowserOS neo H", "/Applications/BrowserOS neo.app/Contents/Frameworks/Helper --type=utility", rules.ProcBrowserOSNeo},
 		{"win browseros neo", "", `C:\Users\x\AppData\Local\Programs\browseros-neo\BrowserOS neo.exe --type=utility`, rules.ProcBrowserOSNeo},
 		{"hybrid browserclaw + browseros neo", "BrowserOS neo", "/Applications/BrowserClaw.app/Contents/MacOS/BrowserOS neo", rules.ProcBrowserClawNeo},
+		{"win browserclaw application chrome.exe", "", `C:\Users\x\AppData\Local\BrowserClaw\Application\chrome.exe`, rules.ProcBrowserClawNeo},
+		{"win browserclaw application browserclaw.exe", "", `C:\Users\x\AppData\Local\BrowserClaw\Application\browserclaw.exe`, rules.ProcBrowserClawNeo},
+		{"win browserclaw application BrowserOS.exe", "", `C:\Users\x\AppData\Local\BrowserClaw\Application\BrowserOS.exe`, rules.ProcBrowserClawNeo},
+		{"win browserclaw application browseros-claw-server.exe", "", `C:\Users\x\AppData\Local\BrowserClaw\Application\135.0.0.0\browseros-claw-server.exe`, rules.ProcBrowserClawNeo},
+		{"win program files browserclaw application chrome.exe", "", `C:\Program Files\BrowserClaw\Application\chrome.exe`, rules.ProcBrowserClawNeo},
+		{"win browseros_neo application chrome.exe", "", `C:\Users\x\AppData\Local\BrowserOS_neo\Application\chrome.exe`, rules.ProcBrowserOSNeo},
+		{"win browseros application chrome.exe", "", `C:\Users\x\AppData\Local\BrowserOS\Application\chrome.exe`, rules.ProcBrowserOS},
+		{"win perplexity comet application chrome.exe", "", `C:\Users\x\AppData\Local\Perplexity\Comet\Application\chrome.exe`, rules.ProcComet},
 		{"mac firefox", "firefox", "/Applications/Firefox.app/Contents/MacOS/firefox", rules.ProcFirefox},
 		{"mac firefox dev", "firefox", "/Applications/Firefox Developer Edition.app/Contents/MacOS/firefox", rules.ProcFirefox},
 		{"mac firefox nightly", "firefox", "/Applications/Firefox Nightly.app/Contents/MacOS/firefox", rules.ProcFirefox},
@@ -145,6 +153,22 @@ func TestClassifyProcess(t *testing.T) {
 		if got := ClassifyProcess(tc.proc, tc.cmdline); got != tc.want {
 			t.Errorf("%s: ClassifyProcess(%q, %q) = %d, want %d", tc.name, tc.proc, tc.cmdline, got, tc.want)
 		}
+	}
+	winNeoProc := ClassifyProcess("", `C:\Users\x\AppData\Local\BrowserClaw\Application\chrome.exe`)
+	if winNeoProc != rules.ProcBrowserClawNeo {
+		t.Fatalf("winNeoProc = %d, want ProcBrowserClawNeo (%d)", winNeoProc, rules.ProcBrowserClawNeo)
+	}
+	if !rules.ClientShouldTunnel(rules.AppDefault|rules.AppBrowserOSNeo, winNeoProc, 0) {
+		t.Fatal("expected Windows BrowserClaw\\Application\\chrome.exe to tunnel with only BrowserOS neo enabled")
+	}
+	if !rules.ClientShouldTunnel(rules.AppDefault|rules.AppBrowserClaw, winNeoProc, 0) {
+		t.Fatal("expected Windows BrowserClaw\\Application\\chrome.exe to tunnel with only BrowserClaw enabled")
+	}
+	if rules.ClientShouldTunnel(rules.AppDefault, winNeoProc, 0) {
+		t.Fatal("expected Windows BrowserClaw\\Application\\chrome.exe not to tunnel non-AI sites under AppDefault")
+	}
+	if rules.ClientShouldTunnel(rules.AppDefault|rules.AppChrome|rules.AppBrowserOS, winNeoProc, 0) {
+		t.Fatal("expected Google Chrome / plain BrowserOS toggles not to tunnel ProcBrowserClawNeo non-AI sites")
 	}
 }
 
